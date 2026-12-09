@@ -1,0 +1,8 @@
+{
+  "appId": "br.app.agore",
+  "appName": "Agorê",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}

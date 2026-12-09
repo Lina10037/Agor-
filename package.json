@@ -1,0 +1,14 @@
+{
+  "name": "agore",
+  "version": "1.0.0",
+  "description": "Agorê — sistema de gestão para grêmios estudantis",
+  "private": true,
+  "scripts": {
+    "dev": "npx http-server . -p 8080 -c-1"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/cli": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
+  }
+}

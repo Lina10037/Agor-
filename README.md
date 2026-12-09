@@ -1,1 +1,112 @@
-# Agor-
+# Agorê — onde o grêmio acontece
+
+Sistema de gestão para **grêmios estudantis**: cada escola tem seu espaço isolado, cada cargo tem sua sala privada (chat, arquivos, tarefas e banco de dados próprio) e o grêmio controla almoxarifado, requisições, compras com aprovação, caixa, PDV, doações e chave Pix.
+
+Funciona no navegador (celular e computador) e como **APK Android**. O banco é o **Supabase** (plano gratuito). O login usa **usuário e senha, sem e-mail**.
+
+> Esta versão é a **área do grêmio** (com login). O portal aberto para os alunos fica para a próxima fase.
+
+---
+
+## O que tem no sistema
+
+| Módulo | O que faz |
+| --- | --- |
+| **Salas** | Uma sala privada por setor (Presidência, Secretaria, Tesouraria e as 6 diretorias), Sala Geral e salas temporárias de evento. Cada sala tem **chat em tempo real**, **arquivos** (podem ficar privados com você até transferir para outro setor ou colega), **quadro de tarefas** e **banco de dados próprio do setor** (ofícios, agenda de posts, coleta de recicláveis, pautas com a direção…). |
+| **Requisições** | Pedido de **material** (sai do almoxarifado) e de **compra** com aprovação em etapas: Presidência → Financeiro → ADM da escola (se passar do limite) → Tesouraria registra a compra com a nota. |
+| **Almoxarifado** | Itens de consumo e patrimônio, estoque mínimo, entradas/saídas e **empréstimos** (bolas, jogos) com prazo e aviso de atraso. |
+| **Caixa e balancete** | Entradas e saídas com nota fiscal, estorno (nada é apagado) e **balancete mensal** pronto para imprimir. |
+| **PDV** | Tela de vendas para eventos com botões grandes, Pix por QR Code e **fechamento de caixa** (sistema × contado). O sistema **não recebe dinheiro**, só registra. |
+| **Campanhas e doações** | Metas, barra de progresso, doações em dinheiro (confirmadas pela Tesouraria) ou em itens. |
+| **Chave Pix** | QR Code e "copia e cola". Trocar a chave exige aprovação do ADM da escola. |
+| **Reuniões e atas** | Convocação (com aviso automático), atas com lista de presença, aprovação pelo Secretário-Geral, travamento e versões, impressão. |
+| **Esportes** | Campeonatos por pontos corridos ou mata-mata, geração automática de jogos, placar ao vivo e classificação. |
+| **Eventos, Avisos, Agenda, Demandas** | Planejamento com checklist e orçamento, mural interno, agenda unificada e demandas trazidas pelas turmas. |
+| **ADM da escola** | Cria logins, define cargos e permissões, cria diretorias novas, gestões (mandatos) e vê o registro de ações. |
+| **Empresa Agorê (Super ADM)** | Cadastra escolas, cria o primeiro ADM, controla cotas, acompanha o uso do Supabase e responde chamados de suporte. |
+
+### Quem pode o quê (padrão — o ADM pode mudar)
+
+| Cargo | Permissões |
+| --- | --- |
+| Presidente | ver todas as salas, aprovar requisições, reuniões, demandas, avisos, eventos |
+| Vice-Presidente | ver todas as salas, reuniões, demandas — **herda tudo do Presidente quando ele marca ausência** |
+| Secretário(a)-Geral | atas, **aprovar atas**, avisos, reuniões |
+| 1º/2º Secretário(a) | atas, avisos |
+| Tesoureiro(a)-Geral | caixa, **aprovar compras**, PDV, almoxarifado, campanhas, chave Pix |
+| 1º/2º Tesoureiro(a) | caixa, PDV, almoxarifado |
+| Imprensa | avisos |
+| Cultura | eventos, campanhas |
+| Esportes | esportes, almoxarifado (empréstimos) |
+| Social / Meio Ambiente | campanhas |
+| Eventos e Políticas Educacionais | eventos, PDV |
+
+---
+
+## Como colocar no ar (dá para fazer tudo pelo celular)
+
+### 1. Criar o banco no Supabase
+1. Crie uma conta em [supabase.com](https://supabase.com) e um projeto novo (região São Paulo).
+2. Abra **SQL Editor → New query**, cole todo o arquivo [`supabase/schema.sql`](supabase/schema.sql) e toque em **Run**. (Pode rodar de novo sempre que o arquivo for atualizado; os dados não se perdem.)
+3. (Recomendado) Em **Authentication → Sign In / Providers**, desligue **"Allow new users to sign up"**. O Agorê cria as contas pelo próprio banco, então ninguém de fora consegue se cadastrar.
+
+### 2. Criar o Super ADM (a empresa)
+No **SQL Editor**, rode (troque a senha):
+```sql
+select criar_superadm('admin', 'SuaSenhaForte123');
+```
+Para entrar como empresa no app: **Código da escola** = `empresa`, **Usuário** = `admin`.
+Essa função só funciona pelo SQL Editor; pelo app ninguém consegue usá-la.
+
+### 3. Ligar o app ao Supabase
+Em **Project Settings → API** copie a **Project URL** e a chave **anon public** e coloque em [`js/config.js`](js/config.js) (dá para editar direto no GitHub pelo celular).
+Se deixar vazio, o app pede esses dados na primeira vez que abrir em cada aparelho.
+
+### 4. Publicar o site
+No GitHub: **Settings → Pages → Source: GitHub Actions**. A cada atualização, o site é publicado em `https://lina10037.github.io/Agor-/`.
+Para usar domínio próprio depois: **Settings → Pages → Custom domain**.
+
+### 5. Gerar o APK
+**Actions → Gerar APK Android → Run workflow**. Quando terminar, baixe o arquivo **Agore-APK** no fim da página da execução e instale no celular.
+
+### 6. Primeira escola
+1. Entre como empresa e toque em **Nova escola**: informe nome, código (ex.: `ee-joao-silva`) e o usuário do ADM. O sistema mostra a senha provisória para entregar.
+2. O ADM entra com o código da escola, troca a senha e cadastra os membros em **Membros e cargos**. Cada membro recebe usuário + senha provisória.
+
+---
+
+## Economia no plano gratuito do Supabase
+
+| Limite grátis | Como o Agorê economiza |
+| --- | --- |
+| Banco 500 MB | Só texto no banco; botão para apagar chats com mais de 1 ano |
+| Arquivos 1 GB | Fotos comprimidas no celular (WebP até ~1280 px), arquivos até 3 MB, **cota por escola** (padrão 50 MB) |
+| Tráfego 5 GB/mês | Listas com limite, sem imagens pesadas, links de download temporários |
+| Tempo real 200 conexões | Só o chat aberto e o placar aberto usam tempo real; o canal fecha ao sair da tela |
+| Pausa após 7 dias parado | A tarefa **Manter Supabase ativo** (GitHub Actions) consulta o banco a cada 3 dias |
+
+O painel da empresa mostra o uso do banco e dos arquivos, com alerta acima de 70%.
+
+---
+
+## Estrutura do código
+
+```
+index.html            página única do app
+css/app.css           visual (mobile primeiro; menu lateral no computador)
+js/app.js             login, layout e rotas
+js/config.js          URL e chave do Supabase
+js/lib/               conexão, estado, interface, arquivos, Pix, criação de contas
+js/views/             uma tela por módulo
+supabase/schema.sql   banco completo: tabelas, regras de segurança (RLS) e funções
+.github/workflows/    site, APK e manter o Supabase ativo
+```
+
+Sem etapa de build: o site é HTML + JavaScript puro e roda direto no GitHub Pages.
+Para testar no computador: `npx http-server . -p 8080` e abra `http://localhost:8080`.
+
+## Segurança
+- Cada escola só enxerga os próprios dados (regras RLS no banco, não só na tela).
+- Salas privadas e arquivos privados são protegidos no banco e no armazenamento.
+- Caixa não aceita apagar lançamentos; atas aprovadas ficam travadas; tudo importante vai para o registro de ações.
+- Senhas provisórias são trocadas no primeiro acesso. Senha esquecida: o ADM da escola gera outra.
