@@ -50,3 +50,14 @@ export async function urlArquivoPorId(id) {
   if (!arq) throw new Error('Arquivo não disponível para você.');
   return abrirArquivo(arq);
 }
+
+// Sala do setor de quem está logado (ou a Sala Geral) — usada para anexos
+export async function minhaSalaId() {
+  const salas = await q(sb.from('salas').select('id,tipo,setor').in('tipo', ['setor', 'geral']));
+  return (salas.find(s => s.setor === S.cargo?.setor) || salas.find(s => s.tipo === 'geral'))?.id;
+}
+
+// Anexo privado de quem enviou; quem pode ver é decidido pelo registro que usa o anexo
+export async function enviarAnexo(file, categoria = 'anexo') {
+  return enviarArquivo(file, await minhaSalaId(), { privado: true, categoria });
+}

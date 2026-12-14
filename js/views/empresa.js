@@ -1,7 +1,7 @@
 import { h, clear, dt, money, bytes, empty, erro, toast, formModal, confirmar, btn, badge, tabs, table, hoje } from '../lib/ui.js';
 import { sb, q, rpc } from '../lib/supa.js';
 import { S, eqPode } from '../lib/state.js';
-import { criarConta, senhaProvisoria } from '../lib/contas.js';
+import { criarConta, senhaProvisoria, definirSenha } from '../lib/contas.js';
 import { mostrarCredenciais } from './admin.js';
 import { recarregarSessao } from '../app.js';
 
@@ -31,14 +31,16 @@ async function escolas(el) {
       { name: 'plano', label: 'Plano', type: 'select', required: true, options: planosL.map(x => ({ value: x.id, label: `${x.nome} — ${x.cota_mb} MB, ${x.max_membros} membros, ${money(x.valor_mensal)}/mês` })) },
       { name: 'resp_nome', label: 'Nome do responsável da escola', required: true },
       { name: 'resp_usuario', label: 'Usuário do responsável', required: true, placeholder: 'ex.: diretora.ana' },
+      { name: 'resp_senha', label: 'Senha de acesso do responsável', type: 'text', placeholder: 'deixe vazio para gerar uma provisória', help: 'Se você definir a senha, o responsável entra com ela e pode trocar quando quiser em Meu perfil.' },
     ], { plano: planosL[0]?.id }, { okLabel: 'Criar escola' });
     if (!v) return;
     const codigo = v.codigo.toLowerCase().trim();
     try {
       const esc = await q(sb.from('escolas').insert({ nome: v.nome, codigo, cidade: v.cidade, telefone: v.telefone }).select().single());
       if (v.plano) await rpc('aplicar_plano', { p_escola: esc.id, p_plano: v.plano });
-      const senha = senhaProvisoria();
-      const r = await criarConta({ escolaId: esc.id, nome: v.resp_nome, usuario: v.resp_usuario, senha, papel: 'adm_escola' });
+      if (v.resp_senha && v.resp_senha.length < 6) throw new Error('A senha precisa ter pelo menos 6 caracteres.');
+      const senha = v.resp_senha || senhaProvisoria();
+      const r = await criarConta({ escolaId: esc.id, nome: v.resp_nome, usuario: v.resp_usuario, senha, papel: 'adm_escola', trocarSenha: !v.resp_senha });
       await mostrarCredenciais(v.resp_nome, codigo, r.usuario, senha);
       location.hash = '#/empresa/' + esc.id;
     } catch (e) { erro(e); }
@@ -111,6 +113,7 @@ async function escola(el, id) {
         options: membros.filter(m => m.id !== e.responsavel_id).map(m => ({ value: m.id, label: `${m.nome} (@${m.usuario})${m.ativo ? '' : ' — inativo'}` })) },
       { name: 'nome', label: 'Ou nome do novo responsável' },
       { name: 'usuario', label: 'Usuário do novo responsável' },
+      { name: 'senha', label: 'Senha do novo responsável', placeholder: 'vazio = gerar provisória' },
       { name: 'desativar', label: 'Tirar o acesso do responsável antigo', type: 'checkbox' },
     ], {}, { okLabel: 'Trocar' });
     if (!v) return;
@@ -118,8 +121,9 @@ async function escola(el, id) {
       let novo = v.existente, senha = null, usuario = null;
       if (!novo) {
         if (!v.nome || !v.usuario) return toast('Escolha um membro ou preencha nome e usuário do novo responsável.', 'bad');
-        senha = senhaProvisoria();
-        const r = await criarConta({ escolaId: id, nome: v.nome, usuario: v.usuario, senha, papel: 'membro' });
+        if (v.senha && v.senha.length < 6) return toast('A senha precisa ter pelo menos 6 caracteres.', 'bad');
+        senha = v.senha || senhaProvisoria();
+        const r = await criarConta({ escolaId: id, nome: v.nome, usuario: v.usuario, senha, papel: 'membro', trocarSenha: !v.senha });
         novo = r.uid; usuario = r.usuario;
       }
       await rpc('trocar_responsavel', { p_escola: id, p_novo: novo, p_desativar_antigo: !!v.desativar });
@@ -127,11 +131,7 @@ async function escola(el, id) {
       toast('Responsável trocado', 'ok'); recarregar();
     } catch (er) { erro(er); }
   };
-  const novaSenha = async m => {
-    if (!await confirmar(`Gerar nova senha provisória para ${m.nome}?`)) return;
-    const senha = senhaProvisoria();
-    try { await rpc('redefinir_senha', { p_uid: m.id, p_senha: senha }); await mostrarCredenciais(m.nome, e.codigo, m.usuario, senha); } catch (er) { erro(er); }
-  };
+  const novaSenha = m => definirSenha(m, e.codigo);
   const novaCobranca = async () => {
     const v = await formModal('Nova cobrança', [
       { name: 'descricao', label: 'Descrição', required: true, value: `Mensalidade Agorê — ${new Date().toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}` },

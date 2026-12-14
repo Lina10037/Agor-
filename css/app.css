@@ -137,7 +137,7 @@ input, select, textarea { width: 100%; font: inherit; color: var(--ink); backgro
   border-radius: 11px; padding: .7rem .8rem; min-height: 44px; }
 textarea { min-height: 110px; resize: vertical; }
 input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--brand) 40%, transparent); border-color: var(--brand); }
-input[type=checkbox] { width: 20px; min-height: 20px; height: 20px; }
+input[type=checkbox], input[type=radio] { width: 20px; min-height: 20px; height: 20px; flex: none; padding: 0; }
 label.chk { display: flex; align-items: center; gap: .55rem; margin-bottom: .6rem; font-weight: 500; }
 
 /* ---------- modal e toast ---------- */
@@ -196,3 +196,30 @@ label.chk { display: flex; align-items: center; gap: .55rem; margin-bottom: .6re
 @media (prefers-color-scheme: dark) { .tecnico-bar { background: #3a2f10; color: #f5d98b; border-color: #5c4a17; } }
 .thread { display: flex; flex-direction: column; gap: .5rem; }
 .thread .msg { max-width: 90%; }
+
+/* ---------- carteirinha digital ---------- */
+.carteirinha { width: 100%; max-width: 420px; border-radius: 18px; overflow: hidden; color: #fff;
+  background: linear-gradient(135deg, var(--cc), color-mix(in srgb, var(--cc) 55%, #0b1530)); box-shadow: 0 6px 22px rgba(0,0,0,.18); }
+.cc-topo { display: flex; gap: .6rem; align-items: center; padding: .8rem 1rem; background: rgba(255,255,255,.12); }
+.cc-logo { width: 34px; height: 34px; border-radius: 10px; background: #fff; color: var(--cc); display: grid; place-items: center; font-weight: 800; }
+.cc-escola { font-weight: 700; } .cc-sub { font-size: .72rem; opacity: .85; }
+.cc-corpo { display: flex; gap: .8rem; padding: 1rem; align-items: center; }
+.cc-foto { width: 84px; height: 104px; border-radius: 10px; object-fit: cover; background: rgba(255,255,255,.2); flex: none; }
+.cc-sem { display: grid; place-items: center; font-size: 2.2rem; font-weight: 800; }
+.cc-dados { flex: 1; min-width: 0; font-size: .82rem; line-height: 1.45; }
+.cc-nome { font-size: 1.05rem; font-weight: 800; margin-bottom: .2rem; }
+.cc-status { display: inline-block; margin-top: .35rem; padding: .1rem .5rem; border-radius: 999px; font-weight: 800; font-size: .7rem; background: #fff; }
+.cc-status.ok { color: #1f9d55; } .cc-status.bad { color: #d64545; }
+.cards-print { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
+
+/* ---------- editor de documentos ---------- */
+.toolbar { display: flex; gap: .3rem; flex-wrap: wrap; padding: .4rem; border: 1px solid var(--line); border-bottom: 0; border-radius: 11px 11px 0 0; background: var(--bg); }
+.toolbar button { min-width: 36px; min-height: 34px; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; }
+.editor { min-height: 320px; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: 0 0 11px 11px; background: var(--card); line-height: 1.6; outline: none; overflow-wrap: anywhere; }
+.editor:focus { border-color: var(--brand); }
+.doc-view { line-height: 1.6; overflow-wrap: anywhere; }
+.doc-view table, .editor table { border-collapse: collapse; } .doc-view td, .editor td, .doc-view th, .editor th { border: 1px solid var(--line); padding: 4px 8px; }
+.leitor-res { padding: 1rem; border-radius: 14px; margin-top: .8rem; font-weight: 700; text-align: center; font-size: 1.1rem; }
+.leitor-res.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.leitor-res.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+.leitor-res.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }

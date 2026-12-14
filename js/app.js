@@ -29,16 +29,30 @@ const VIEWS = {
   suporte: () => import('./views/suporte.js'),
   perfil: () => import('./views/perfil.js'),
   menu: () => import('./views/menu.js'),
+  tarefas: () => import('./views/tarefas.js'),
+  documentos: () => import('./views/documentos.js'),
+  formularios: () => import('./views/formularios.js'),
+  socios: () => import('./views/socios.js'),
+  portaria: () => import('./views/portaria.js'),
+  patrimonio: () => import('./views/patrimonio.js'),
+  solicitacoes: () => import('./views/solicitacoes.js'),
+  faltas: () => import('./views/faltas.js'),
+  os: () => import('./views/os.js'),
 };
 
 const sempre = () => true;
 const membro = () => !!S.membro;
 export const NAV = [
   { grp: 'Principal', when: membro, items: [
-    ['inicio', 'Início', 'home'], ['salas', 'Salas', 'rooms'], ['avisos', 'Avisos', 'bell'],
-    ['agenda', 'Agenda', 'cal'], ['reunioes', 'Reuniões e atas', 'doc']] },
-  { grp: 'Operação', when: membro, items: [
-    ['requisicoes', 'Requisições', 'cart'], ['almoxarifado', 'Almoxarifado', 'box'], ['eventos', 'Eventos', 'party'],
+    ['inicio', 'Início', 'home'], ['salas', 'Chat e salas', 'rooms'], ['agenda', 'Agenda', 'cal'], ['tarefas', 'Tarefas', 'task'],
+    ['avisos', 'Avisos', 'bell']] },
+  { grp: 'Secretaria', when: membro, items: [
+    ['reunioes', 'Reuniões e atas', 'doc'], ['documentos', 'Documentos', 'file'], ['formularios', 'Formulários', 'task'],
+    ['faltas', 'Faltas', 'bell'], ['socios', 'Cadastro e carteirinhas', 'users'], ['portaria', 'Portaria (presença)', 'pos', () => pode('portaria') || ehAdm()]] },
+  { grp: 'Pedidos e serviços', when: membro, items: [
+    ['requisicoes', 'Material e compras', 'cart'], ['solicitacoes', 'Solicitações e reservas', 'inbox'], ['os', 'Ordens de serviço', 'gear']] },
+  { grp: 'Recursos', when: membro, items: [
+    ['almoxarifado', 'Almoxarifado', 'box'], ['patrimonio', 'Patrimônio', 'shield'], ['eventos', 'Eventos', 'party'],
     ['esportes', 'Esportes', 'ball'], ['campanhas', 'Campanhas e doações', 'heart'], ['demandas', 'Demandas das turmas', 'inbox']] },
   { grp: 'Financeiro', when: membro, items: [
     ['caixa', 'Caixa e balancete', 'money'], ['pdv', 'PDV (vendas)', 'pos', () => pode('pdv')], ['pix', 'Chave Pix', 'pix']] },
@@ -224,8 +238,24 @@ export async function recarregarSessao() {
 
 window.addEventListener('hashchange', render);
 
+// ---------- carteirinha pública (portal do sócio, sem login) ----------
+async function telaCarteirinha(codigo) {
+  clear(root, spinner());
+  try {
+    const [{ cartao }, dados] = await Promise.all([import('./lib/carteirinha.js'), rpc('carteirinha_publica', { p_codigo: codigo })]);
+    if (!dados) throw new Error('Carteirinha não encontrada.');
+    document.documentElement.style.setProperty('--brand', dados.cor || '#2f6fed');
+    clear(root, h('div', { class: 'auth' }, h('div', { style: { width: 'min(440px, 100%)' } },
+      cartao(dados, { escola: dados.escola, cor: dados.cor, valido: dados.ativo }),
+      h('p', { class: 'small muted', style: { textAlign: 'center', marginTop: '1rem' } }, 'Mostre este QR Code na portaria das reuniões e eventos do grêmio.'),
+      h('p', { class: 'small muted', style: { textAlign: 'center' } }, 'Agorê · Avaplix'))));
+  } catch (e) { clear(root, h('div', { class: 'auth' }, h('div', { class: 'card' }, h('h2', {}, 'Carteirinha'), h('p', {}, e.message)))); }
+}
+
 // ---------- início ----------
+const rotaCarteirinha = () => location.hash.match(/^#\/c\/([a-z0-9-]+)/i)?.[1];
 if (!initSupabase()) telaConfig();
+else if (rotaCarteirinha()) telaCarteirinha(rotaCarteirinha());
 else iniciarSessao();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {

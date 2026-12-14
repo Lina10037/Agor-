@@ -71,7 +71,17 @@ async function atas(el) {
     const ok = await modal(ata ? 'Editar ata' : base ? `Nova versão (v${base.versao + 1})` : 'Nova ata', h('div', {},
       h('label', { class: 'f' }, h('span', {}, 'Reunião'), reuSel), h('label', { class: 'f' }, h('span', {}, 'Título *'), titulo),
       h('label', { class: 'f' }, h('span', {}, 'Texto da ata'), texto),
-      h('div', { class: 'small muted', style: { marginBottom: '.4rem' } }, 'Lista de presença'), lista),
+      h('div', { class: 'row between', style: { marginBottom: '.4rem' } }, h('span', { class: 'small muted' }, 'Lista de presença'),
+        h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+          if (!reuSel.value) return toast('Escolha a reunião primeiro.', 'bad');
+          const pres = await q(sb.from('presencas').select('socios(membro_id,nome)').eq('reuniao_id', reuSel.value));
+          let n = 0;
+          pres.forEach(p => { const id = p.socios?.membro_id; if (id && !presentes.has(id)) { presentes.add(id); n++; } });
+          lista.querySelectorAll('input').forEach((i, k) => { i.checked = presentes.has(membros[k].id); });
+          const extras = pres.filter(p => !p.socios?.membro_id).map(p => p.socios?.nome).filter(Boolean);
+          if (extras.length) texto.value += `\n\nOutros presentes (portaria): ${extras.join(', ')}.`;
+          toast(`${n} membro(s) marcados${extras.length ? ` e ${extras.length} outro(s) adicionados ao texto` : ''}`, 'ok');
+        } }, 'Importar da portaria')), lista),
       { wide: true, actions: [{ label: 'Cancelar', value: false }, { label: 'Salvar rascunho', cls: 'primary', value: true }] });
     if (!ok || !titulo.value.trim()) return;
     const dados = { titulo: titulo.value.trim(), texto: texto.value, reuniao_id: reuSel.value || null, presentes: [...presentes] };

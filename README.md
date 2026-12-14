@@ -22,6 +22,16 @@ Funciona no navegador (celular e computador) e como **APK Android**. O banco é 
 | **Reuniões e atas** | Convocação (com aviso automático), atas com lista de presença, aprovação pelo Secretário-Geral, travamento e versões, impressão. |
 | **Esportes** | Campeonatos por pontos corridos ou mata-mata, geração automática de jogos, placar ao vivo e classificação. |
 | **Eventos, Avisos, Agenda, Demandas** | Planejamento com checklist e orçamento, mural interno, agenda unificada e demandas trazidas pelas turmas. |
+| **Cadastro e carteirinhas** | Cadastro de alunos, membros, professores e funcionários (um a um ou em lote) e carteirinha digital com QR Code. O link da carteirinha funciona como **portal do sócio**, sem login. |
+| **Portaria** | Confirma presença em reuniões e eventos lendo o QR da carteirinha pela câmera ou buscando pelo nome. A lista de presença pode ser importada na ata. |
+| **Documentos** | Atas, ofícios, relatórios, declarações, comunicados e projetos escritos no próprio sistema (com modelos) ou importados do Word; depois é só gerar o PDF com o cabeçalho da escola. |
+| **Formulários internos** | Perguntas de vários tipos, enviadas para todos, para setores ou para pessoas escolhidas; respostas em tabela e planilha. |
+| **Chat** | Sala Geral (público), salas por setor, grupos e conversas privadas entre duas pessoas. |
+| **Patrimônio** | Bens com plaqueta, foto, nota, valor, local e responsável; transferência, manutenção, baixa, histórico completo e relatório de inventário em PDF. |
+| **Solicitações** | Orçamento, despesa (vai para o caixa ao ser aprovada), projeto e reserva de espaço, cada uma com suas etapas de aprovação. |
+| **Ordens de serviço** | O.S. de manutenção (espaço, ferramenta ou patrimônio) com orçamento e o que será feito; fechamento com o que foi feito, custo, quem fez e o setor. Também O.S. internas entre setores. |
+| **Faltas** | Avisar que vai faltar, justificar falta com atestado e análise da Secretaria. |
+| **Agenda e tarefas** | Compromissos (pessoais, do setor ou de todos), reuniões, eventos, reservas, jogos e tarefas num só lugar. |
 | **Responsável da escola** | Cadastra os membros, define cargos e permissões, cria diretorias novas, gestões (mandatos), vê o registro de ações, as cobranças e pede mais espaço. |
 | **Avaplix (empresa)** | Só ela cria escolas e define/troca o responsável de cada uma. Controla planos, cota de arquivos, limite de membros e cobranças; acessa qualquer escola **como técnico** (com motivo registrado no histórico da escola) para cadastrar membros e dar acessos; atende os tickets de suporte; cadastra a própria equipe (administradores, técnicos, atendimento, financeiro). |
 

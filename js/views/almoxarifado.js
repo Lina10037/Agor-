@@ -1,6 +1,6 @@
 import { h, clear, dt, num, empty, erro, toast, formModal, btn, icon, badge, tabs, table } from '../lib/ui.js';
 import { sb, q } from '../lib/supa.js';
-import { pode, membrosDaEscola, nomeMembro } from '../lib/state.js';
+import { S, pode, membrosDaEscola, nomeMembro } from '../lib/state.js';
 
 export default async function (el) {
   const corpo = h('div');
@@ -10,26 +10,34 @@ export default async function (el) {
   await abrir('itens');
 }
 
+export const CATEGORIAS = {
+  material: ['Material (papel, tinta, cartolina…)', 'Material'], materia_prima: ['Matéria-prima (tecido, madeira, isopor…)', 'Matéria-prima'],
+  ferramenta: ['Ferramenta (martelo, furadeira, tesoura…)', 'Ferramenta'], patrimonio: ['Equipamento emprestável (bola, jogo, som…)', 'Equipamento'],
+  consumo: ['Consumo geral', 'Consumo'],
+};
+const EMPRESTAVEL = ['ferramenta', 'patrimonio'];
+
 const CAMPOS_ITEM = [
   { name: 'nome', label: 'Nome', required: true },
-  { name: 'categoria', label: 'Tipo', type: 'select', required: true, options: [{ value: 'consumo', label: 'Consumo (papel, tinta, cartolina…)' }, { value: 'patrimonio', label: 'Patrimônio (bola, caixa de som, jogo…)' }] },
+  { name: 'categoria', label: 'Tipo', type: 'select', required: true, options: Object.entries(CATEGORIAS).map(([value, [label]]) => ({ value, label })) },
   { name: 'unidade', label: 'Unidade', placeholder: 'un, pacote, caixa, m…' },
   { name: 'minimo', label: 'Estoque mínimo (avisa quando chegar nele)', type: 'number', step: '0.01' },
   { name: 'local', label: 'Onde fica guardado' },
   { name: 'estado', label: 'Estado', type: 'select', required: true, options: [{ value: 'bom', label: 'Bom' }, { value: 'gasto', label: 'Gasto' }, { value: 'quebrado', label: 'Quebrado' }] },
 ];
 
-async function itens(el) {
-  const [lista, emp] = await Promise.all([
+async function itens(el, cat = '') {
+  const [todos, emp] = await Promise.all([
     q(sb.from('itens').select('*').order('nome')),
     q(sb.from('emprestimos').select('item_id,quantidade').is('devolvido_em', null)),
   ]);
+  const lista = cat ? todos.filter(i => i.categoria === cat) : todos;
   const fora = {};
   emp.forEach(e => { fora[e.item_id] = (fora[e.item_id] || 0) + Number(e.quantidade); });
   const gerir = pode('almoxarifado');
   const editar = async it => {
     const campos = it ? CAMPOS_ITEM : [...CAMPOS_ITEM, { name: 'quantidade', label: 'Quantidade inicial', type: 'number', step: '0.01', value: 0 }];
-    const v = await formModal(it ? 'Editar item' : 'Novo item', campos, it || { categoria: 'consumo', estado: 'bom', unidade: 'un' });
+    const v = await formModal(it ? 'Editar item' : 'Novo item', campos, it || { categoria: 'material', estado: 'bom', unidade: 'un' });
     if (!v) return;
     v.unidade = v.unidade || 'un'; v.minimo = v.minimo || 0;
     try {
@@ -52,9 +60,12 @@ async function itens(el) {
     try { await q(sb.from('movimentos').insert({ ...v, item_id: it.id })); toast('Estoque atualizado', 'ok'); itens(el); } catch (e) { erro(e); }
   };
   clear(el,
-    gerir ? h('div', { class: 'row', style: { marginBottom: '.8rem' } }, btn('Novo item', () => editar(null), 'primary', 'plus')) : h('p', { class: 'small muted' }, 'Para retirar algo, faça um pedido de material em Requisições.'),
+    h('div', { class: 'row', style: { marginBottom: '.8rem' } },
+      gerir ? btn('Novo item', () => editar(null), 'primary', 'plus') : h('span', { class: 'small muted' }, 'Para retirar algo, faça um pedido de material em Requisições.'),
+      h('select', { style: { width: 'auto' }, onchange: e => itens(el, e.target.value) }, h('option', { value: '' }, 'Todas as categorias'),
+        Object.entries(CATEGORIAS).map(([k, [, l]]) => h('option', { value: k, selected: k === cat }, l)))),
     h('div', { class: 'card' }, table([
-      { label: 'Item', render: i => h('div', {}, h('div', { style: { fontWeight: 600 } }, i.nome), h('div', { class: 'small muted' }, `${i.categoria === 'patrimonio' ? 'Patrimônio' : 'Consumo'}${i.local ? ' · ' + i.local : ''}`)) },
+      { label: 'Item', render: i => h('div', {}, h('div', { style: { fontWeight: 600 } }, i.nome), h('div', { class: 'small muted' }, `${CATEGORIAS[i.categoria]?.[1] || i.categoria}${i.local ? ' · ' + i.local : ''}`)) },
       { label: 'Disponível', num: true, render: i => {
         const disp = Number(i.quantidade) - (fora[i.id] || 0);
         return h('div', {}, badge(`${num(disp)} ${i.unidade}`, Number(i.minimo) > 0 && Number(i.quantidade) <= Number(i.minimo) ? 'bad' : 'ok'),
@@ -70,20 +81,24 @@ async function itens(el) {
 async function emprestimos(el) {
   const [lista, itensP] = await Promise.all([
     q(sb.from('emprestimos').select('*, itens(nome,unidade)').order('devolvido_em', { nullsFirst: true }).order('created_at', { ascending: false }).limit(150)),
-    q(sb.from('itens').select('id,nome,quantidade').eq('categoria', 'patrimonio').order('nome')),
+    q(sb.from('itens').select('id,nome,quantidade').in('categoria', EMPRESTAVEL).order('nome')),
   ]);
+  const membros = await membrosDaEscola();
   const gerir = pode('almoxarifado');
   const agora = new Date().toISOString();
   const novo = async () => {
-    if (!itensP.length) return toast('Cadastre itens de patrimônio primeiro.', 'bad');
+    if (!itensP.length) return toast('Cadastre ferramentas ou equipamentos emprestáveis primeiro.', 'bad');
     const fim = new Date(); fim.setHours(fim.getHours() + 1);
     const v = await formModal('Novo empréstimo', [
       { name: 'item_id', label: 'Item', type: 'select', required: true, options: itensP.map(i => ({ value: i.id, label: i.nome })) },
       { name: 'quantidade', label: 'Quantidade', type: 'number', value: 1, required: true, min: 1 },
-      { name: 'quem', label: 'Quem pegou', required: true }, { name: 'turma', label: 'Turma' },
+      { name: 'membro_id', label: 'Quem pegou (membro do grêmio)', type: 'select', options: membros.map(m => ({ value: m.id, label: m.nome })) },
+      { name: 'quem', label: 'Ou nome de quem pegou (aluno, professor…)' }, { name: 'turma', label: 'Turma' },
       { name: 'prazo', label: 'Devolver até', type: 'datetime-local', value: fim.toISOString() },
     ]);
     if (!v) return;
+    if (!v.membro_id && !v.quem) return toast('Informe quem pegou.', 'bad');
+    v.quem = v.quem || nomeMembro(membros, v.membro_id);
     try { await q(sb.from('emprestimos').insert(v)); toast('Empréstimo registrado', 'ok'); emprestimos(el); } catch (e) { erro(e); }
   };
   clear(el,
@@ -91,24 +106,35 @@ async function emprestimos(el) {
     h('div', { class: 'card' }, lista.length ? h('ul', { class: 'list' }, lista.map(e => h('li', {},
       h('div', { class: 'grow' }, h('div', { class: 't' }, `${num(e.quantidade)}× ${e.itens?.nome}`),
         h('div', { class: 's' }, `${e.quem}${e.turma ? ' (' + e.turma + ')' : ''} · saiu ${dt(e.created_at, true)}${e.prazo ? ' · até ' + dt(e.prazo, true) : ''}`)),
-      e.devolvido_em ? badge('devolvido ' + dt(e.devolvido_em), 'ok')
+      e.devolvido_em ? h('div', { style: { textAlign: 'right' } }, badge('devolvido ' + dt(e.devolvido_em), 'ok'),
+        h('div', { class: 'small muted' }, `por ${e.devolvido_por || e.quem}${e.recebido_por ? ' · recebido por ' + nomeMembro(membros, e.recebido_por) : ''}${e.estado_devolucao ? ' · ' + e.estado_devolucao : ''}`))
         : [e.prazo && e.prazo < agora ? badge('atrasado', 'bad') : badge('emprestado', 'warn'),
           gerir ? h('button', { class: 'btn sm ok', onclick: async () => {
-            try { await q(sb.from('emprestimos').update({ devolvido_em: new Date().toISOString() }).eq('id', e.id)); emprestimos(el); } catch (er) { erro(er); }
+            const v = await formModal('Registrar devolução', [
+              { name: 'devolvido_por', label: 'Quem devolveu', required: true, value: e.quem },
+              { name: 'estado_devolucao', label: 'Como voltou', type: 'select', required: true, options: ['Em bom estado', 'Com defeito', 'Faltando peças', 'Quebrado'].map(x => ({ value: x, label: x })) },
+            ], {}, { okLabel: 'Confirmar devolução' });
+            if (!v) return;
+            try { await q(sb.from('emprestimos').update({ ...v, devolvido_em: new Date().toISOString(), recebido_por: S.user.id }).eq('id', e.id));
+              if (v.estado_devolucao !== 'Em bom estado') toast('Devolvido com problema — abra uma O.S. de manutenção se precisar.', 'bad');
+              emprestimos(el); } catch (er) { erro(er); }
           } }, 'Devolvido') : null]))) : empty('Nenhum empréstimo registrado.', 'box')));
 }
 
 async function movimentos(el) {
-  const [lista, membros] = await Promise.all([
+  const [lista, membros, reqs] = await Promise.all([
     q(sb.from('movimentos').select('*, itens(nome,unidade)').order('created_at', { ascending: false }).limit(150)),
     membrosDaEscola(),
+    q(sb.from('requisicoes').select('id,numero,solicitante').limit(500)),
   ]);
+  const req = id => reqs.find(r => r.id === id);
   clear(el, h('div', { class: 'card' }, table([
     { label: 'Quando', render: m => dt(m.created_at, true) },
     { label: 'Item', render: m => m.itens?.nome },
     { label: 'Tipo', render: m => badge(m.tipo, m.tipo === 'entrada' ? 'ok' : m.tipo === 'saida' ? 'warn' : '') },
     { label: 'Qtd', num: true, render: m => `${num(m.quantidade)} ${m.itens?.unidade || ''}` },
     { label: 'Motivo', render: m => m.motivo || '—' },
-    { label: 'Por', render: m => nomeMembro(membros, m.por) },
+    { label: 'Quem pediu', render: m => m.requisicao_id && req(m.requisicao_id) ? nomeMembro(membros, req(m.requisicao_id).solicitante) : '—' },
+    { label: 'Registrado por', render: m => nomeMembro(membros, m.por) },
   ], lista)));
 }

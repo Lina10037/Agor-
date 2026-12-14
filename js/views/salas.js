@@ -41,16 +41,34 @@ export const MODELOS = {
 
 export default async function (el, args) {
   if (args[0]) return sala(el, args[0], args[1] || 'chat');
-  const salas = await q(sb.from('salas').select('*').eq('arquivada', false).order('tipo').order('nome'));
+  const [salas, membros, sm] = await Promise.all([
+    q(sb.from('salas').select('*').eq('arquivada', false).order('nome')),
+    membrosDaEscola(),
+    q(sb.from('sala_membros').select('sala_id,membro_id')),
+  ]);
   const podeCriar = ehAdm() || pode('reunioes') || pode('eventos');
+  const outro = s => nomeMembro(membros, sm.find(x => x.sala_id === s.id && x.membro_id !== S.user.id)?.membro_id);
+  const tile = (s, ic, sub) => h('a', { class: 'tile', href: '#/salas/' + s.id }, icon(ic),
+    h('div', {}, s.tipo === 'privada' ? outro(s) : s.nome, h('div', { class: 'small muted', style: { fontWeight: 400 } }, sub)),
+    s.tipo === 'setor' && s.setor !== S.cargo?.setor ? badge('acesso da presidência') : null);
+  const grupo = (titulo, lista, ic, sub) => lista.length ? [h('h2', { style: { margin: '1.1rem 0 .6rem' } }, titulo),
+    h('div', { class: 'grid c2' }, lista.map(s => tile(s, ic, sub(s))))] : null;
+  const conversa = async () => {
+    const v = await formModal('Nova conversa privada', [{ name: 'm', label: 'Conversar com', type: 'select', required: true,
+      options: membros.filter(m => m.id !== S.user.id).map(m => ({ value: m.id, label: m.nome })) }], {}, { okLabel: 'Abrir conversa' });
+    if (!v) return;
+    try { location.hash = '#/salas/' + await rpc('abrir_conversa', { p_membro: v.m }); } catch (e) { erro(e); }
+  };
   clear(el,
-    h('div', { class: 'head' }, h('h1', {}, 'Salas'),
-      podeCriar ? btn('Sala de evento', () => novaSalaEvento(), 'primary', 'plus') : null),
-    h('p', { class: 'muted small' }, 'Cada setor tem sua sala privada com chat, arquivos, tarefas e banco de dados próprio.'),
-    salas.length ? h('div', { class: 'grid c2' }, salas.map(s => h('a', { class: 'tile', href: '#/salas/' + s.id },
-      icon(s.tipo === 'geral' ? 'users' : s.tipo === 'evento' ? 'party' : 'rooms'),
-      h('div', {}, s.nome, h('div', { class: 'small muted', style: { fontWeight: 400 } }, s.descricao || (s.tipo === 'evento' ? 'Sala temporária de evento' : ''))),
-      s.tipo === 'setor' && s.setor !== S.cargo?.setor ? badge('acesso da presidência') : null))) : empty('Nenhuma sala disponível.'));
+    h('div', { class: 'head' }, h('h1', {}, 'Chat e salas'), h('div', { class: 'row' },
+      btn('Conversa privada', conversa, 'primary', 'send'),
+      podeCriar ? btn('Novo grupo', () => novaSalaEvento(), '', 'plus') : null)),
+    h('p', { class: 'muted small' }, 'Sala Geral é o chat público do grêmio. Cada setor tem sua sala privada (chat, arquivos, tarefas e banco de dados). Grupos juntam setores para um evento. Conversas privadas são só entre duas pessoas.'),
+    grupo('Público', salas.filter(s => s.tipo === 'geral'), 'users', () => 'Todos os membros'),
+    grupo('Setores', salas.filter(s => s.tipo === 'setor'), 'rooms', s => s.descricao || ''),
+    grupo('Grupos', salas.filter(s => s.tipo === 'evento'), 'party', s => s.descricao || 'Grupo de trabalho'),
+    grupo('Conversas privadas', salas.filter(s => s.tipo === 'privada'), 'send', () => 'Só vocês dois'),
+    salas.length ? null : empty('Nenhuma sala disponível.'));
 }
 
 async function novaSalaEvento() {
@@ -59,7 +77,7 @@ async function novaSalaEvento() {
     h('label', { class: 'chk' }, h('input', { type: 'checkbox', value: m.id }), m.nome)));
   const nome = h('input', { placeholder: 'ex.: Festa Junina 2027', required: true });
   const desc = h('input', { placeholder: 'Quais setores participam?' });
-  const ok = await modal('Nova sala de evento', h('div', {},
+  const ok = await modal('Novo grupo', h('div', {},
     h('label', { class: 'f' }, h('span', {}, 'Nome *'), nome), h('label', { class: 'f' }, h('span', {}, 'Descrição'), desc),
     h('div', { class: 'small muted', style: { marginBottom: '.4rem' } }, 'Quem participa:'), lista),
     { actions: [{ label: 'Cancelar', value: false }, { label: 'Criar', cls: 'primary', value: true }] });
@@ -89,11 +107,11 @@ async function sala(el, id, aba) {
       if (k === 'membros') await membrosSala(corpo, s);
     } catch (e) { clear(corpo, h('p', { class: 'muted' }, e.message)); }
   };
-  const abas = [['chat', 'Chat'], ['arquivos', 'Arquivos'], ['tarefas', 'Tarefas'], ['dados', 'Banco de dados']];
+  const abas = s.tipo === 'privada' ? [['chat', 'Chat'], ['arquivos', 'Arquivos']] : [['chat', 'Chat'], ['arquivos', 'Arquivos'], ['tarefas', 'Tarefas'], ['dados', 'Banco de dados']];
   if (s.tipo === 'evento') abas.push(['membros', 'Participantes']);
   clear(el,
     h('div', { class: 'head' }, h('div', {}, h('a', { href: '#/salas', class: 'small' }, '‹ Salas'), h('h1', {}, s.nome),
-      h('div', { class: 'small muted' }, s.tipo === 'setor' ? 'Sala privada do setor' : s.tipo === 'geral' ? 'Todos os membros' : 'Sala de evento')),
+      h('div', { class: 'small muted' }, s.tipo === 'setor' ? 'Sala privada do setor' : s.tipo === 'geral' ? 'Chat público do grêmio' : s.tipo === 'privada' ? 'Conversa privada' : 'Grupo')),
       s.tipo === 'evento' && (ehAdm() || s.criado_por === S.user.id) ? btn('Arquivar sala', async () => {
         if (!await confirmar('Arquivar esta sala? Ela some da lista, mas os dados ficam guardados.')) return;
         await q(sb.from('salas').update({ arquivada: true }).eq('id', s.id)); location.hash = '#/salas';

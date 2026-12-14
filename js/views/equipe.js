@@ -1,7 +1,7 @@
-import { h, clear, empty, erro, toast, confirmar, modal, btn, badge, table } from '../lib/ui.js';
+import { h, clear, empty, erro, toast, modal, btn, badge, table } from '../lib/ui.js';
 import { sb, q, rpc } from '../lib/supa.js';
 import { S, eqPode, FUNCOES_EQUIPE, PERMS_EQUIPE } from '../lib/state.js';
-import { senhaProvisoria } from '../lib/contas.js';
+import { senhaProvisoria, definirSenha } from '../lib/contas.js';
 import { mostrarCredenciais } from './admin.js';
 
 // Equipe Avaplix: administradores, técnicos, atendimento e financeiro
@@ -41,11 +41,7 @@ export default async function render(el) {
       render(el);
     } catch (e) { erro(e); }
   };
-  const novaSenha = async p => {
-    if (!await confirmar(`Gerar nova senha para ${p.nome}?`)) return;
-    const senha = senhaProvisoria();
-    try { await rpc('redefinir_senha', { p_uid: p.user_id, p_senha: senha }); await mostrarCredenciais(p.nome, 'avaplix', p.usuario, senha); } catch (e) { erro(e); }
-  };
+  const novaSenha = p => definirSenha(p, 'avaplix');
   clear(el,
     h('div', { class: 'head' }, h('h1', {}, 'Equipe Avaplix'), btn('Novo integrante', () => formulario(null), 'primary', 'plus')),
     h('p', { class: 'small muted' }, 'Técnicos entram nas escolas pelo botão "Acessar como técnico" na ficha da escola. Todo acesso fica registrado no histórico da escola. Login da equipe: código "avaplix".'),

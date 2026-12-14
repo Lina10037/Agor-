@@ -39,6 +39,9 @@ jobs:
         run: |
           npx cap add android
           npx cap sync android
+          # câmera para ler o QR Code das carteirinhas na portaria
+          sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />|' android/app/src/main/AndroidManifest.xml
+          grep -q "permission.CAMERA" android/app/src/main/AndroidManifest.xml
 
       - name: Ícone do app
         run: |

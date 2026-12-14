@@ -1,7 +1,7 @@
 import { h, clear, dt, empty, erro, toast, formModal, confirmar, modal, btn, icon, badge, tabs, table } from '../lib/ui.js';
 import { sb, q, rpc } from '../lib/supa.js';
 import { S, ehAdm, PERMISSOES, membrosDaEscola } from '../lib/state.js';
-import { criarConta, senhaProvisoria } from '../lib/contas.js';
+import { criarConta, senhaProvisoria, definirSenha } from '../lib/contas.js';
 
 export function mostrarCredenciais(nome, codigo, usuario, senha) {
   const texto = `Acesso ao Agorê — ${nome}\nCódigo da escola: ${codigo}\nUsuário: ${usuario}\nSenha provisória: ${senha}\n(no primeiro acesso você cria sua própria senha)`;
@@ -38,15 +38,17 @@ async function membros(el) {
       { name: 'usuario', label: 'Usuário para entrar', required: true, placeholder: 'ex.: joao.pres', help: 'Só letras minúsculas, números, ponto ou traço.' },
       { name: 'cargo', label: 'Cargo', type: 'select', options: optCargos },
       { name: 'turma', label: 'Turma', placeholder: 'ex.: 2º A' },
+      { name: 'senha', label: 'Senha de acesso', placeholder: 'vazio = gerar uma provisória', help: 'Se você definir, a pessoa já entra com ela e pode trocar quando quiser.' },
       { name: 'gestao', label: 'Gestão', type: 'select', options: gestoesL.filter(g => g.ativa).map(g => ({ value: g.id, label: g.nome })), value: gestaoAtiva?.id },
       S.equipe ? { name: 'adm', label: 'Responsável da escola (só a Avaplix define)', type: 'checkbox' } : null,
     ].filter(Boolean), {}, { okLabel: 'Criar acesso' });
     if (!v) return;
-    const senha = senhaProvisoria();
+    if (v.senha && v.senha.length < 6) return toast('A senha precisa ter pelo menos 6 caracteres.', 'bad');
+    const senha = v.senha || senhaProvisoria();
     try {
       toast('Criando acesso…');
-      const r = await criarConta({ escolaId: S.escola.id, codigo: S.escola.codigo, nome: v.nome, usuario: v.usuario, senha,
-        cargo: v.cargo, papel: v.adm ? 'adm_escola' : 'membro', turma: v.turma, gestao: v.gestao });
+      const r = await criarConta({ escolaId: S.escola.id, nome: v.nome, usuario: v.usuario, senha,
+        cargo: v.cargo, papel: v.adm ? 'adm_escola' : 'membro', turma: v.turma, gestao: v.gestao, trocarSenha: !v.senha });
       await membrosDaEscola(true);
       await mostrarCredenciais(v.nome, S.escola.codigo, r.usuario, senha);
       membros(el);
@@ -68,11 +70,7 @@ async function membros(el) {
     if (S.equipe) dados.papel = adm ? 'adm_escola' : 'membro';
     try { await q(sb.from('membros').update(dados).eq('id', m.id)); await membrosDaEscola(true); toast('Salvo', 'ok'); membros(el); } catch (e) { erro(e); }
   };
-  const resetar = async m => {
-    if (!await confirmar(`Gerar nova senha provisória para ${m.nome}?`)) return;
-    const senha = senhaProvisoria();
-    try { await rpc('redefinir_senha', { p_uid: m.id, p_senha: senha }); await mostrarCredenciais(m.nome, S.escola.codigo, m.usuario, senha); } catch (e) { erro(e); }
-  };
+  const resetar = m => definirSenha(m, S.escola.codigo);
   const cargoNome = id => cargosL.find(c => c.id === id)?.nome;
   clear(el,
     h('div', { class: 'row', style: { marginBottom: '.8rem' } }, btn('Novo membro', novo, 'primary', 'plus'),
