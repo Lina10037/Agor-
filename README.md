@@ -22,7 +22,7 @@ Funciona no navegador (celular e computador) e como **APK Android**. O banco é 
 | **Reuniões e atas** | Convocação (com aviso automático), atas com lista de presença, aprovação pelo Secretário-Geral, travamento e versões, impressão. |
 | **Esportes** | Campeonatos por pontos corridos ou mata-mata, geração automática de jogos, placar ao vivo e classificação. |
 | **Eventos, Avisos, Agenda, Demandas** | Planejamento com checklist e orçamento, mural interno, agenda unificada e demandas trazidas pelas turmas. |
-| **Cadastro e carteirinhas** | Cadastro de alunos, membros, professores e funcionários (um a um ou em lote) e carteirinha digital com QR Code. O link da carteirinha funciona como **portal do sócio**, sem login. |
+| **Cadastro e carteirinhas** | Todo membro do grêmio já ganha a carteirinha (aparece no Perfil). Cadastro de alunos, membros, professores e funcionários (um a um ou em lote) e carteirinha digital com QR Code. O link da carteirinha funciona como **portal do sócio**, sem login. |
 | **Portaria e acesso** | Regras por ponto de acesso (quem entra, dias e horários); leitura do QR com tela verde/vermelha e o motivo; bloqueio individual; registro de todas as entradas. |
 | **Presença** | Confirma presença em reuniões e eventos lendo o QR da carteirinha pela câmera ou buscando pelo nome. A lista de presença pode ser importada na ata. |
 | **Documentos** | Atas, ofícios, relatórios, declarações, comunicados e projetos escritos no próprio sistema (com modelos) ou importados do Word; depois é só gerar o PDF com o cabeçalho da escola. |
@@ -36,6 +36,12 @@ Funciona no navegador (celular e computador) e como **APK Android**. O banco é 
 | **Pautas e votações** | Membros propõem assuntos; a pauta é organizada por reunião; votações abertas ou secretas, com quórum, ligadas a pautas ou projetos. |
 | **Faltas** | Avisar que vai faltar, justificar falta com atestado e análise da Secretaria. |
 | **Agenda e tarefas** | Compromissos (pessoais, do setor ou de todos), reuniões, eventos, reservas, jogos e tarefas num só lugar. |
+| **Requisição de compra** | Material, matéria-prima, ferramenta, patrimônio, projeto ou outros, com itens cadastrados ou novos, marca, unidade e fornecedor sugerido. Presidência aprova → Financeiro aprova → responsável da escola (quando passa do limite ou o Financeiro pede). Todas as aprovações ficam **assinadas** (nome, cargo, assinatura desenhada, data e código). |
+| **Compra e pedidos** | Financeiro escolhe o fornecedor por item, vê **a última compra (fornecedor e valor)** e o preço cadastrado; se o preço mudou, atualiza ou escolhe outro fornecedor (ou cadastra um novo). Cada fornecedor vira um **pedido com número**; forma de pagamento, origem do dinheiro (caixa, verba, doação…), e se foi presencial, retirada ou entrega (frete, prazo, rastreio). |
+| **Recebimento** | Retirada/entrega: quem recebeu, data, se veio tudo, **nota fiscal com número e foto** (ou "sem nota fiscal") e avaliação do fornecedor. O saldo só entra no almoxarifado no recebimento. Impressão da requisição mostra onde buscar cada pedido. |
+| **Devolução ao fornecedor** | Motivo, se a loja devolve o dinheiro (com previsão e baixa quando voltar), deixa como **crédito na loja** (usável como forma de pagamento) ou troca. |
+| **Fornecedores** | Cadastro completo: CNPJ/CPF, IE, loja física e/ou online, plataforma (Mercado Livre, Shopee, site próprio…), link, contatos, endereço, horário, Pix; preços, compras, devoluções e nota média. |
+| **Material completo** | Código, marca, modelo, foto, unidades de baixa (ex.: comprado em saco, baixa por unidade), unidade padrão, "exige O.S. para baixa", **estoque por lote** (o preço antigo não muda quando compra de novo mais caro — na baixa escolhe estoque antigo ou novo), histórico de compras e uso. |
 | **Requisição de material** | Como no ERP: consumo para O.S./centro de custo/motivo, atendimento parcial, grade Solicitada/Atendida/Pendente/Devolvida/Sucata/Saldo, devolução (volta ao estoque ou vira sucata) e fechamento. |
 | **Controle de ferramentas** | Controles numerados: com quem está, quais ferramentas, entrega e retorno (inclusive retorno parcial e envio para conserto). |
 | **Cadastros das O.S.** | Grupos de defeito, defeitos, soluções, produtos e serviços pré-definidos (com valor) que aparecem como opção na O.S. |

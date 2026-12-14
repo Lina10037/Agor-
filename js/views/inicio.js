@@ -8,7 +8,7 @@ export function etapasQueEuDecido() {
   if (pode('aprovar_presidencia')) st.push('pendente_presidencia');
   if (pode('aprovar_financeiro')) st.push('pendente_financeiro');
   if (ehAdm()) st.push('pendente_escola');
-  if (pode('caixa')) st.push('aprovada');
+  if (pode('caixa') || pode('aprovar_financeiro')) st.push('aprovada', 'em_compra');
   return st;
 }
 
@@ -71,7 +71,7 @@ export default async function (el) {
         pend.map(r => h('li', { class: 'click', onclick: () => { location.hash = (r._sol ? '#/solicitacoes/' : '#/requisicoes/') + r.id; } },
           h('div', { class: 'grow' }, h('div', { class: 't' }, `#${r.numero} ${r.titulo}`),
             h('div', { class: 's' }, r._sol ? 'Solicitação · ' + r.tipo + (r.valor ? ' · ' + money(r.valor) : '') : r.tipo === 'compra' ? money(r.valor_total) : 'Material do almoxarifado')),
-          badge(r.status === 'aprovada' ? 'registrar compra' : 'decidir', 'warn'))),
+          badge(['aprovada', 'em_compra'].includes(r.status) ? 'comprar' : r.status === 'parcial' ? 'atender' : 'decidir', 'warn'))),
         oss.map(o => h('li', { class: 'click', onclick: () => { location.hash = '#/os/' + o.id; } },
           h('div', { class: 'grow' }, h('div', { class: 't' }, `O.S. #${o.numero} ${o.titulo}`), h('div', { class: 's' }, 'Ordem de serviço com você')), badge(o.prioridade, o.prioridade === 'urgente' ? 'bad' : 'brand'))),
         formsPend.map(f => h('li', { class: 'click', onclick: () => { location.hash = '#/formularios/' + f.id; } },

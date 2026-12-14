@@ -2672,6 +2672,866 @@ create policy marcar on public.popup_lidos for insert with check (user_id = auth
 update public.cargos set permissoes = permissoes || '{ferramentas}'::text[]
  where 'almoxarifado' = any(permissoes) and not ('ferramentas' = any(permissoes));
 
+-- =====================================================================
+-- v6: COMPRAS COMPLETAS, FORNECEDORES, LOTES, UNIDADES, ASSINATURAS
+-- =====================================================================
+
+-- ===== Assinatura de cada membro (desenhada no Perfil) =====
+alter table public.membros add column if not exists assinatura_img text;
+create or replace function public.salvar_assinatura(p_img text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if p_img is not null and (p_img not like 'data:image/%' or length(p_img) > 80000) then
+    raise exception 'Assinatura inválida (imagem muito grande)';
+  end if;
+  update membros set assinatura_img = p_img where id = auth.uid();
+end $$;
+
+-- toda aprovação/decisão guarda quem assinou, o cargo, a imagem da assinatura e um código de conferência
+alter table public.aprovacoes add column if not exists assinante_nome text;
+alter table public.aprovacoes add column if not exists assinante_cargo text;
+alter table public.aprovacoes add column if not exists assinatura text;
+alter table public.aprovacoes add column if not exists codigo text;
+alter table public.solicitacao_historico add column if not exists assinante_nome text;
+alter table public.solicitacao_historico add column if not exists assinante_cargo text;
+alter table public.solicitacao_historico add column if not exists assinatura text;
+alter table public.solicitacao_historico add column if not exists codigo text;
+
+create or replace function public.assinar() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare m record;
+begin
+  select mb.nome, mb.assinatura_img, coalesce(c.nome, case when mb.papel = 'adm_escola' then 'Responsável da escola' end) as cargo
+    into m from membros mb left join cargos c on c.id = mb.cargo_id where mb.id = auth.uid();
+  if m.nome is null then
+    select pa.nome, null::text as assinatura_img, 'Técnico Avaplix' as cargo into m from platform_admins pa where pa.user_id = auth.uid();
+  end if;
+  new.assinante_nome := m.nome;
+  new.assinante_cargo := m.cargo;
+  new.assinatura := m.assinatura_img;
+  new.codigo := upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 10));
+  return new;
+end $$;
+drop trigger if exists aprovacoes_assinar on public.aprovacoes;
+create trigger aprovacoes_assinar before insert on public.aprovacoes for each row execute function public.assinar();
+drop trigger if exists solhist_assinar on public.solicitacao_historico;
+create trigger solhist_assinar before insert on public.solicitacao_historico for each row execute function public.assinar();
+
+-- ===== Fornecedores (cadastro completo, loja física e/ou online) =====
+create table if not exists public.fornecedores (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  nome text not null,
+  razao_social text,
+  tipo_pessoa text not null default 'pj' check (tipo_pessoa in ('pj','pf')),
+  documento text,
+  inscricao_estadual text,
+  canal text not null default 'fisica' check (canal in ('fisica','online','ambos')),
+  plataforma text,
+  url text,
+  telefone text, whatsapp text, email text, contato text,
+  cep text, logradouro text, numero text, complemento text, bairro text, cidade text, uf text,
+  horario text, pix text, categorias text, obs text,
+  saldo_credito numeric(12,2) not null default 0,
+  ativo boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- preço atual de cada material em cada fornecedor (o último pago ou alterado)
+create table if not exists public.precos_fornecedor (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  item_id uuid not null references public.itens on delete cascade,
+  fornecedor_id uuid not null references public.fornecedores on delete cascade,
+  valor numeric(12,4) not null,
+  unidade text,
+  atualizado_em timestamptz not null default now(),
+  por uuid default auth.uid(),
+  unique (item_id, fornecedor_id)
+);
+
+-- ===== Material completo: código, marca, foto, unidades de baixa, exige O.S. =====
+alter table public.itens add column if not exists codigo text;
+alter table public.itens add column if not exists descricao text;
+alter table public.itens add column if not exists marca text;
+alter table public.itens add column if not exists modelo text;
+alter table public.itens add column if not exists foto_arquivo uuid references public.arquivos on delete set null;
+alter table public.itens add column if not exists conversoes jsonb not null default '[]'; -- [{unidade:'saco', fator:50}] 1 saco = 50 da unidade de estoque
+alter table public.itens add column if not exists unidade_baixa text;   -- padrão na requisição de material
+alter table public.itens add column if not exists unidade_compra text;  -- padrão na compra
+alter table public.itens add column if not exists exige_os boolean not null default false;
+alter table public.itens add column if not exists fornecedor_padrao uuid references public.fornecedores on delete set null;
+alter table public.itens add column if not exists ativo boolean not null default true;
+
+-- fator de uma unidade do item (1 para a unidade de estoque)
+create or replace function public.fator_unidade(p_item uuid, p_unidade text) returns numeric
+language sql stable security definer set search_path = public as $$
+  select coalesce(
+    (select case when p_unidade is null or p_unidade = i.unidade then 1
+                 else (select (c->>'fator')::numeric from jsonb_array_elements(i.conversoes) c where c->>'unidade' = p_unidade limit 1) end
+       from itens i where i.id = p_item), 1);
+$$;
+
+-- ===== Lotes: cada compra recebida vira um lote com seu preço (o preço antigo não muda) =====
+create table if not exists public.lotes (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  item_id uuid not null references public.itens on delete cascade,
+  pedido_id uuid,
+  fornecedor_id uuid references public.fornecedores on delete set null,
+  marca text,
+  valor_unit numeric(12,4) not null default 0,   -- por unidade de estoque
+  qtd_inicial numeric(12,2) not null,
+  saldo numeric(12,2) not null,
+  origem text,
+  entrada_em timestamptz not null default now()
+);
+create index if not exists lotes_item_idx on public.lotes (item_id, entrada_em);
+alter table public.movimentos add column if not exists lote_id uuid references public.lotes on delete set null;
+alter table public.movimentos add column if not exists valor_unit numeric(12,4);
+
+create or replace function public.aplicar_movimento() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare q numeric; resta numeric; l record; usa numeric;
+begin
+  select quantidade into q from itens where id = new.item_id for update;
+  if new.tipo = 'entrada' then q := q + new.quantidade;
+  elsif new.tipo = 'saida' then q := q - new.quantidade;
+  else q := new.quantidade; end if;
+  if q < 0 then raise exception 'Estoque insuficiente'; end if;
+  update itens set quantidade = q where id = new.item_id;
+
+  if new.lote_id is not null then
+    if new.tipo = 'entrada' then update lotes set saldo = saldo + new.quantidade where id = new.lote_id;
+    elsif new.tipo = 'saida' then
+      update lotes set saldo = saldo - new.quantidade where id = new.lote_id and saldo >= new.quantidade;
+      if not found then raise exception 'O lote escolhido não tem saldo suficiente'; end if;
+    end if;
+  elsif new.tipo = 'saida' then
+    -- sem lote escolhido: sai do mais antigo primeiro
+    resta := new.quantidade;
+    for l in select id, saldo from lotes where item_id = new.item_id and saldo > 0 order by entrada_em for update loop
+      exit when resta <= 0;
+      usa := least(l.saldo, resta);
+      update lotes set saldo = saldo - usa where id = l.id;
+      resta := resta - usa;
+    end loop;
+  elsif new.tipo = 'ajuste' then
+    -- contagem real menor que o somado nos lotes: tira dos mais antigos
+    resta := coalesce((select sum(saldo) from lotes where item_id = new.item_id), 0) - q;
+    for l in select id, saldo from lotes where item_id = new.item_id and saldo > 0 order by entrada_em for update loop
+      exit when resta <= 0;
+      usa := least(l.saldo, resta);
+      update lotes set saldo = saldo - usa where id = l.id;
+      resta := resta - usa;
+    end loop;
+  end if;
+  return new;
+end $$;
+
+-- ===== Requisição de compra completa =====
+alter table public.requisicoes add column if not exists destino text;          -- material, patrimonio, ferramenta, materia_prima, projeto, outro
+alter table public.requisicoes add column if not exists projeto text;
+alter table public.requisicoes add column if not exists solicitacao_id uuid references public.solicitacoes on delete set null;
+alter table public.requisicoes add column if not exists necessario_ate date;
+alter table public.requisicoes add column if not exists prioridade text not null default 'normal';
+alter table public.requisicoes add column if not exists precisa_escola boolean not null default false;
+
+create table if not exists public.pedidos_compra (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  requisicao_id uuid not null references public.requisicoes on delete cascade,
+  fornecedor_id uuid references public.fornecedores on delete set null,
+  fornecedor_nome text,
+  numero_pedido text,
+  data_compra date not null default current_date,
+  forma_pagamento text not null default 'pix' check (forma_pagamento in ('dinheiro','pix','cartao_credito','cartao_debito','boleto','transferencia','credito_loja','outros')),
+  pagamento_obs text,
+  recurso text not null default 'caixa' check (recurso in ('caixa','verba','doacao','patrocinio','outros')),
+  recurso_obs text,
+  modalidade text not null check (modalidade in ('presencial','retirada','entrega')),
+  valor_itens numeric(12,2) not null default 0,
+  frete numeric(12,2) not null default 0,
+  desconto numeric(12,2) not null default 0,
+  valor_total numeric(12,2) not null default 0,
+  prazo_entrega date,
+  local_retirada text,
+  rastreio text,
+  status text not null default 'aguardando_entrega' check (status in ('aguardando_retirada','aguardando_entrega','recebido_parcial','recebido','cancelado')),
+  nf_numero text,
+  nf_arquivo uuid references public.arquivos on delete set null,
+  sem_nf boolean not null default false,
+  recebido_por text,
+  recebido_em date,
+  conferido text check (conferido in ('completo','incompleto')),
+  obs_recebimento text,
+  avaliacao int check (avaliacao between 1 and 5),
+  lancamento_id uuid,
+  criado_por uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.compra_itens (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  pedido_id uuid not null references public.pedidos_compra on delete cascade,
+  requisicao_id uuid not null references public.requisicoes on delete cascade,
+  idx int not null,                -- posição do item na requisição (1, 2, 3…)
+  item_id uuid references public.itens on delete set null,
+  descricao text not null,
+  marca text,
+  unidade text,
+  fator numeric(12,4) not null default 1,
+  qtd numeric(12,2) not null,
+  valor_unit numeric(12,4) not null default 0,
+  recebida numeric(12,2) not null default 0,
+  devolvida numeric(12,2) not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists compra_itens_item_idx on public.compra_itens (item_id, created_at desc);
+
+create table if not exists public.devolucoes_fornecedor (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  pedido_id uuid not null references public.pedidos_compra on delete cascade,
+  compra_item_id uuid not null references public.compra_itens on delete cascade,
+  qtd numeric(12,2) not null,
+  motivo text not null,
+  reembolso text not null check (reembolso in ('dinheiro','credito_loja','troca','nenhum')),
+  valor numeric(12,2) not null default 0,
+  previsto_em date,
+  status text not null default 'aguardando' check (status in ('aguardando','concluida')),
+  concluida_em timestamptz,
+  criado_por uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+
+alter table public.lancamentos add column if not exists recurso text;
+
+-- quem pode comprar: Financeiro / Tesouraria
+create or replace function public.posso_comprar() returns boolean
+language sql stable security definer set search_path = public as $$
+  select tenho_perm('aprovar_financeiro') or tenho_perm('caixa');
+$$;
+
+-- avisa quem decide a próxima etapa
+create or replace function public.avisar_etapa_requisicao(r requisicoes) returns void
+language plpgsql security definer set search_path = public as $$
+declare perm text; m record; tit text := 'Requisição de compra nº ' || r.numero; lk text := '#/requisicoes/' || r.id;
+begin
+  perm := case r.status when 'pendente_presidencia' then 'aprovar_presidencia' when 'pendente_financeiro' then 'aprovar_financeiro'
+                        when 'aprovada' then 'aprovar_financeiro' else null end;
+  if r.status = 'pendente_escola' then
+    perform notificar(r.escola_id, null, tit || ' aguarda sua aprovação', r.titulo, lk, 'compra', true);
+  elsif perm is not null then
+    for m in select mb.id from membros mb where mb.escola_id = r.escola_id and mb.ativo loop
+      if exists (select 1 from membros x join cargos c on c.id = x.cargo_id where x.id = m.id and perm = any(c.permissoes))
+         or exists (select 1 from responsaveis_area ra where ra.escola_id = r.escola_id and ra.area = perm and ra.membro_id = m.id) then
+        perform notificar(r.escola_id, m.id, case when r.status = 'aprovada' then tit || ' aprovada — pode comprar' else tit || ' aguarda sua aprovação' end, r.titulo, lk, 'compra');
+      end if;
+    end loop;
+  end if;
+  if r.solicitante is not null and r.solicitante <> coalesce(auth.uid(), '00000000-0000-0000-0000-000000000000') then
+    perform notificar(r.escola_id, r.solicitante, tit || ': ' || r.status, r.titulo, lk, 'compra');
+  end if;
+end $$;
+revoke execute on function public.avisar_etapa_requisicao(requisicoes) from public, anon, authenticated;
+
+-- Nova requisição: material exige O.S. quando algum item pede; compra começa na Presidência
+create or replace function public.nova_requisicao() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare nomes text;
+begin
+  new.solicitante := auth.uid();
+  new.setor := coalesce(new.setor, meu_setor());
+  new.status := case new.tipo when 'material' then 'pendente_almox' else 'pendente_presidencia' end;
+  new.precisa_escola := false;
+  if new.tipo = 'material' then
+    -- fator de cada item conforme a unidade escolhida
+    new.itens := coalesce((select jsonb_agg(x || jsonb_build_object('fator', fator_unidade(nullif(x->>'item_id','')::uuid, x->>'unidade')))
+                             from jsonb_array_elements(new.itens) x), '[]');
+    select string_agg(i.nome, ', ') into nomes from itens i
+     where i.exige_os and i.id in (select nullif(x->>'item_id','')::uuid from jsonb_array_elements(new.itens) x);
+    if nomes is not null and new.os_id is null then
+      raise exception 'Estes materiais só saem com ordem de serviço: %. Informe a O.S.', nomes;
+    end if;
+  end if;
+  new.valor_total := coalesce((select sum(coalesce((x->>'qtd')::numeric,0) * coalesce((x->>'valor')::numeric,0))
+                                 from jsonb_array_elements(new.itens) x), 0);
+  return new;
+end $$;
+
+create or replace function public.requisicao_criada() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.tipo = 'compra' then perform avisar_etapa_requisicao(new); end if;
+  return new;
+end $$;
+drop trigger if exists requisicoes_criada on public.requisicoes;
+create trigger requisicoes_criada after insert on public.requisicoes for each row execute function public.requisicao_criada();
+
+-- Aprovar / recusar. O Financeiro pode mandar para o responsável da escola mesmo abaixo do limite.
+drop function if exists public.decidir_requisicao(uuid, boolean, text);
+create or replace function public.decidir_requisicao(p_id uuid, p_aprovar boolean, p_comentario text default null, p_enviar_escola boolean default false)
+returns text language plpgsql security definer set search_path = public as $$
+declare r requisicoes; novo text; lim numeric;
+begin
+  select * into r from requisicoes where id = p_id and escola_id = minha_escola() for update;
+  if r.id is null then raise exception 'Requisição não encontrada'; end if;
+  if not p_aprovar and coalesce(trim(p_comentario),'') = '' then raise exception 'Informe o motivo da recusa'; end if;
+
+  if r.status = 'pendente_almox' then
+    if not tenho_perm('almoxarifado') then raise exception 'Só o almoxarifado decide esta etapa'; end if;
+    if p_aprovar then
+      return atender_requisicao(p_id, array(select coalesce((it->>'qtd')::numeric, 0) from jsonb_array_elements(r.itens) it));
+    end if;
+  elsif r.status = 'pendente_presidencia' then
+    if not tenho_perm('aprovar_presidencia') then raise exception 'Só a Presidência decide esta etapa'; end if;
+    novo := 'pendente_financeiro';
+  elsif r.status = 'pendente_financeiro' then
+    if not tenho_perm('aprovar_financeiro') then raise exception 'Só o Financeiro decide esta etapa'; end if;
+    select limite_aprovacao into lim from escolas where id = r.escola_id;
+    novo := case when r.valor_total > lim or p_enviar_escola then 'pendente_escola' else 'aprovada' end;
+    if p_enviar_escola then update requisicoes set precisa_escola = true where id = r.id; end if;
+  elsif r.status = 'pendente_escola' then
+    if not sou_adm_escola() then raise exception 'Só o responsável da escola decide esta etapa'; end if;
+    novo := 'aprovada';
+  else
+    raise exception 'Esta requisição não está aguardando aprovação';
+  end if;
+
+  if not p_aprovar then novo := 'recusada'; end if;
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao, comentario)
+  values (r.escola_id, r.id, r.status, case when p_aprovar then 'aprovada' else 'recusada' end, p_comentario);
+  update requisicoes set status = novo where id = r.id returning * into r;
+  perform avisar_etapa_requisicao(r);
+  return novo;
+end $$;
+
+-- Financeiro ajusta itens/valores antes de comprar (cotação). Só enquanto aprovada.
+create or replace function public.cotar_requisicao(p_id uuid, p_itens jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare r requisicoes;
+begin
+  if not posso_comprar() then raise exception 'Só o Financeiro/Tesouraria faz a cotação'; end if;
+  select * into r from requisicoes where id = p_id and escola_id = minha_escola() for update;
+  if r.id is null or r.tipo <> 'compra' or r.status not in ('aprovada','em_compra') then raise exception 'A requisição precisa estar aprovada'; end if;
+  if jsonb_array_length(p_itens) <> jsonb_array_length(r.itens) then raise exception 'Não é permitido incluir ou tirar itens depois de aprovada'; end if;
+  update requisicoes set itens = p_itens where id = r.id;
+end $$;
+
+-- Atualiza (ou cria) o preço de um material num fornecedor
+create or replace function public.atualizar_preco(p_item uuid, p_fornecedor uuid, p_valor numeric, p_unidade text default null) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not (posso_comprar() or tenho_perm('almoxarifado')) then raise exception 'Sem permissão'; end if;
+  insert into precos_fornecedor (escola_id, item_id, fornecedor_id, valor, unidade)
+  values (minha_escola(), p_item, p_fornecedor, p_valor, p_unidade)
+  on conflict (item_id, fornecedor_id) do update set valor = excluded.valor, unidade = excluded.unidade, atualizado_em = now(), por = auth.uid();
+end $$;
+
+-- Recebe itens de um pedido: cria um lote por item (com o preço desta compra) e dá entrada no estoque
+create or replace function public._receber_itens(p_pedido uuid, p_qtds numeric[]) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare p pedidos_compra; ci record; k int := 0; q numeric; lid uuid; tudo boolean := true;
+begin
+  select * into p from pedidos_compra where id = p_pedido;
+  for ci in select * from compra_itens where pedido_id = p_pedido order by idx loop
+    k := k + 1;
+    q := least(greatest(coalesce(p_qtds[k], 0), 0), ci.qtd - ci.recebida);
+    if q > 0 then
+      if ci.item_id is not null then
+        insert into lotes (escola_id, item_id, pedido_id, fornecedor_id, marca, valor_unit, qtd_inicial, saldo, origem)
+        values (p.escola_id, ci.item_id, p.id, p.fornecedor_id, ci.marca, ci.valor_unit / nullif(ci.fator, 0), q * ci.fator, 0,
+                'Pedido ' || coalesce(p.numero_pedido, '') || ' — ' || coalesce(p.fornecedor_nome, ''))
+        returning id into lid;
+        insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id, lote_id, valor_unit)
+        values (p.escola_id, ci.item_id, 'entrada', q * ci.fator,
+                'Compra recebida — req. nº ' || (select numero from requisicoes where id = p.requisicao_id), p.requisicao_id, lid, ci.valor_unit / nullif(ci.fator, 0));
+      end if;
+      update compra_itens set recebida = recebida + q where id = ci.id;
+    end if;
+    if ci.recebida + q < ci.qtd then tudo := false; end if;
+  end loop;
+  return tudo;
+end $$;
+revoke execute on function public._receber_itens(uuid, numeric[]) from public, anon, authenticated;
+
+-- status da requisição conforme os pedidos
+create or replace function public._status_compra(p_req uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare r requisicoes; n int; comprados int; st text;
+begin
+  select * into r from requisicoes where id = p_req;
+  n := jsonb_array_length(r.itens);
+  select count(distinct ci.idx) into comprados from compra_itens ci join pedidos_compra p on p.id = ci.pedido_id
+   where ci.requisicao_id = p_req and p.status <> 'cancelado';
+  if comprados = 0 then st := 'aprovada';
+  elsif comprados < n then st := 'em_compra';
+  elsif exists (select 1 from pedidos_compra where requisicao_id = p_req and status in ('aguardando_retirada','aguardando_entrega','recebido_parcial')) then st := 'comprada';
+  else st := 'recebida'; end if;
+  update requisicoes set status = st,
+    valor_pago = (select sum(valor_total) from pedidos_compra where requisicao_id = p_req and status <> 'cancelado')
+   where id = p_req;
+  return st;
+end $$;
+revoke execute on function public._status_compra(uuid) from public, anon, authenticated;
+
+-- Registrar uma compra (um pedido de um fornecedor com parte ou todos os itens da requisição)
+-- p_dados: fornecedor_id, fornecedor_nome, numero_pedido, data_compra, forma_pagamento, pagamento_obs, recurso, recurso_obs,
+--          modalidade, frete, desconto, prazo_entrega, local_retirada, rastreio, nf_numero, nf_arquivo, sem_nf, recebido_por
+-- p_itens: [{idx, item_id, descricao, marca, unidade, qtd, valor_unit, atualizar_preco}]
+create or replace function public.registrar_pedido(p_req uuid, p_dados jsonb, p_itens jsonb) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare r requisicoes; p pedidos_compra; x jsonb; v_item uuid; v_fator numeric; tot numeric := 0; forn fornecedores; lanc uuid; cat text; tudo boolean;
+begin
+  if not posso_comprar() then raise exception 'Só o Financeiro/Tesouraria registra compras'; end if;
+  select * into r from requisicoes where id = p_req and escola_id = minha_escola() for update;
+  if r.id is null or r.tipo <> 'compra' or r.status not in ('aprovada','em_compra') then raise exception 'A requisição precisa estar aprovada para comprar'; end if;
+  if jsonb_array_length(coalesce(p_itens, '[]')) = 0 then raise exception 'Escolha pelo menos um item para este pedido'; end if;
+  if coalesce(p_dados->>'modalidade','') not in ('presencial','retirada','entrega') then raise exception 'Informe se foi compra presencial, retirada ou entrega'; end if;
+  if (p_dados->>'modalidade') = 'presencial' and coalesce(p_dados->>'nf_numero','') = '' and not coalesce((p_dados->>'sem_nf')::boolean, false) then
+    raise exception 'Compra presencial: informe o número da nota fiscal (ou marque "sem nota fiscal")';
+  end if;
+  if (p_dados->>'modalidade') = 'entrega' and coalesce(p_dados->>'prazo_entrega','') = '' then raise exception 'Informe o prazo de entrega'; end if;
+
+  if nullif(p_dados->>'fornecedor_id','') is not null then
+    select * into forn from fornecedores where id = (p_dados->>'fornecedor_id')::uuid and escola_id = r.escola_id;
+    if forn.id is null then raise exception 'Fornecedor inválido'; end if;
+  elsif coalesce(trim(p_dados->>'fornecedor_nome'),'') = '' then
+    raise exception 'Informe o fornecedor (cadastrado ou não)';
+  end if;
+
+  insert into pedidos_compra (escola_id, requisicao_id, fornecedor_id, fornecedor_nome, numero_pedido, data_compra, forma_pagamento, pagamento_obs,
+     recurso, recurso_obs, modalidade, frete, desconto, prazo_entrega, local_retirada, rastreio, nf_numero, nf_arquivo, sem_nf, status)
+  values (r.escola_id, r.id, forn.id, coalesce(forn.nome, trim(p_dados->>'fornecedor_nome')), nullif(trim(p_dados->>'numero_pedido'),''),
+     coalesce(nullif(p_dados->>'data_compra','')::date, current_date), coalesce(nullif(p_dados->>'forma_pagamento',''), 'pix'), nullif(p_dados->>'pagamento_obs',''),
+     coalesce(nullif(p_dados->>'recurso',''), 'caixa'), nullif(p_dados->>'recurso_obs',''), p_dados->>'modalidade',
+     coalesce(nullif(p_dados->>'frete','')::numeric, 0), coalesce(nullif(p_dados->>'desconto','')::numeric, 0),
+     nullif(p_dados->>'prazo_entrega','')::date,
+     coalesce(nullif(p_dados->>'local_retirada',''), case when forn.id is not null then concat_ws(', ', nullif(concat_ws(' ', forn.logradouro, forn.numero), ''), forn.bairro, forn.cidade) end),
+     nullif(p_dados->>'rastreio',''), nullif(p_dados->>'nf_numero',''), nullif(p_dados->>'nf_arquivo','')::uuid, coalesce((p_dados->>'sem_nf')::boolean, false),
+     case p_dados->>'modalidade' when 'retirada' then 'aguardando_retirada' else 'aguardando_entrega' end)
+  returning * into p;
+
+  cat := case when r.destino in ('patrimonio','ferramenta','materia_prima') then r.destino else 'material' end;
+  for x in select * from jsonb_array_elements(p_itens) loop
+    if (x->>'idx')::int < 1 or (x->>'idx')::int > jsonb_array_length(r.itens) then raise exception 'Item inválido'; end if;
+    if exists (select 1 from compra_itens ci join pedidos_compra pp on pp.id = ci.pedido_id
+                where ci.requisicao_id = r.id and ci.idx = (x->>'idx')::int and pp.status <> 'cancelado' and pp.id <> p.id) then
+      raise exception 'O item "%" já está em outro pedido', x->>'descricao';
+    end if;
+    if coalesce((x->>'qtd')::numeric, 0) <= 0 then raise exception 'Quantidade inválida em "%"', x->>'descricao'; end if;
+    v_item := nullif(x->>'item_id','')::uuid;
+    if v_item is null then
+      -- material novo: já entra no cadastro (estoque zero até chegar)
+      insert into itens (escola_id, nome, categoria, unidade, marca, fornecedor_padrao)
+      values (r.escola_id, x->>'descricao', cat, coalesce(nullif(x->>'unidade',''), 'un'), nullif(x->>'marca',''), forn.id)
+      returning id into v_item;
+      v_fator := 1;
+    else
+      v_fator := fator_unidade(v_item, nullif(x->>'unidade',''));
+    end if;
+    insert into compra_itens (escola_id, pedido_id, requisicao_id, idx, item_id, descricao, marca, unidade, fator, qtd, valor_unit)
+    values (r.escola_id, p.id, r.id, (x->>'idx')::int, v_item, x->>'descricao', nullif(x->>'marca',''), nullif(x->>'unidade',''), v_fator,
+            (x->>'qtd')::numeric, coalesce((x->>'valor_unit')::numeric, 0));
+    tot := tot + (x->>'qtd')::numeric * coalesce((x->>'valor_unit')::numeric, 0);
+    if forn.id is not null and coalesce((x->>'atualizar_preco')::boolean, true) then
+      insert into precos_fornecedor (escola_id, item_id, fornecedor_id, valor, unidade)
+      values (r.escola_id, v_item, forn.id, coalesce((x->>'valor_unit')::numeric, 0), nullif(x->>'unidade',''))
+      on conflict (item_id, fornecedor_id) do update set valor = excluded.valor, unidade = excluded.unidade, atualizado_em = now(), por = auth.uid();
+    end if;
+    -- marca o item da requisição com o pedido
+    update requisicoes set itens = jsonb_set(itens, array[((x->>'idx')::int - 1)::text],
+        (itens -> ((x->>'idx')::int - 1)) || jsonb_build_object('pedido_id', p.id, 'item_id', v_item)) where id = r.id;
+  end loop;
+
+  update pedidos_compra set valor_itens = tot, valor_total = tot + frete - desconto where id = p.id returning * into p;
+
+  -- pagamento: crédito na loja não sai do caixa
+  if p.forma_pagamento = 'credito_loja' then
+    if forn.id is null or forn.saldo_credito < p.valor_total then raise exception 'Saldo de crédito na loja insuficiente'; end if;
+    update fornecedores set saldo_credito = saldo_credito - p.valor_total where id = forn.id;
+  elsif p.valor_total > 0 then
+    insert into lancamentos (escola_id, tipo, valor, descricao, categoria, origem, ref_id, nota_arquivo, fornecedor, centro_custo, recurso)
+    values (r.escola_id, 'saida', p.valor_total, 'Compra req. nº ' || r.numero || ' — pedido ' || coalesce(p.numero_pedido, 's/ nº') || ' (' || p.fornecedor_nome || ')',
+            'compras', 'compra', r.id, p.nf_arquivo, p.fornecedor_nome, coalesce(r.setor, 'tesouraria'), p.recurso)
+    returning id into lanc;
+    update pedidos_compra set lancamento_id = lanc where id = p.id;
+  end if;
+
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao, comentario)
+  values (r.escola_id, r.id, 'compra', 'compra registrada',
+          'Pedido ' || coalesce(p.numero_pedido, 's/ nº') || ' — ' || p.fornecedor_nome || ' — ' || to_char(p.valor_total, 'FM999G999G990D00'));
+
+  -- presencial: já chega com a nota → entra no estoque na hora
+  if p.modalidade = 'presencial' then
+    tudo := _receber_itens(p.id, array(select qtd from compra_itens where pedido_id = p.id order by idx));
+    update pedidos_compra set status = 'recebido', recebido_em = p.data_compra, conferido = 'completo',
+           recebido_por = coalesce(nullif(p_dados->>'recebido_por',''), (select nome from membros where id = auth.uid())) where id = p.id;
+  end if;
+  perform _status_compra(r.id);
+  return p.id;
+end $$;
+
+-- Recebimento (retirada ou entrega). Nota fiscal é obrigatória, a menos que marque "sem nota fiscal".
+-- p_dados: recebido_por, recebido_em, nf_numero, nf_arquivo, sem_nf, conferido, obs, avaliacao
+create or replace function public.receber_pedido(p_pedido uuid, p_dados jsonb, p_qtds numeric[]) returns text
+language plpgsql security definer set search_path = public as $$
+declare p pedidos_compra; tudo boolean; st text;
+begin
+  if not (posso_comprar() or tenho_perm('almoxarifado')) then raise exception 'Só Financeiro, Tesouraria ou almoxarifado recebem compras'; end if;
+  select * into p from pedidos_compra where id = p_pedido and escola_id = minha_escola() for update;
+  if p.id is null or p.status not in ('aguardando_retirada','aguardando_entrega','recebido_parcial') then raise exception 'Este pedido não está aguardando recebimento'; end if;
+  if coalesce(p_dados->>'recebido_por','') = '' then raise exception 'Informe quem recebeu / buscou'; end if;
+  if not coalesce((p_dados->>'sem_nf')::boolean, false) and coalesce(p_dados->>'nf_numero', p.nf_numero, '') = '' then
+    raise exception 'Informe o número da nota fiscal (ou marque "sem nota fiscal")';
+  end if;
+  if not coalesce((p_dados->>'sem_nf')::boolean, false) and nullif(p_dados->>'nf_arquivo','') is null and p.nf_arquivo is null then
+    raise exception 'Envie a foto da nota fiscal (ou marque "sem nota fiscal")';
+  end if;
+  tudo := _receber_itens(p.id, p_qtds);
+  st := case when tudo then 'recebido' else 'recebido_parcial' end;
+  update pedidos_compra set status = st,
+    recebido_por = p_dados->>'recebido_por',
+    recebido_em = coalesce(nullif(p_dados->>'recebido_em','')::date, current_date),
+    nf_numero = coalesce(nullif(p_dados->>'nf_numero',''), nf_numero),
+    nf_arquivo = coalesce(nullif(p_dados->>'nf_arquivo','')::uuid, nf_arquivo),
+    sem_nf = coalesce((p_dados->>'sem_nf')::boolean, false),
+    conferido = case when tudo and coalesce(p_dados->>'conferido','completo') = 'completo' then 'completo' else 'incompleto' end,
+    obs_recebimento = nullif(p_dados->>'obs',''),
+    avaliacao = nullif(p_dados->>'avaliacao','')::int
+   where id = p.id;
+  if p.lancamento_id is not null and nullif(p_dados->>'nf_arquivo','') is not null then
+    update lancamentos set nota_arquivo = (p_dados->>'nf_arquivo')::uuid where id = p.lancamento_id and nota_arquivo is null;
+  end if;
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao, comentario)
+  values (p.escola_id, p.requisicao_id, 'recebimento', case when tudo then 'recebido' else 'recebido parcialmente' end,
+          'Pedido ' || coalesce(p.numero_pedido, 's/ nº') || ' — recebido por ' || (p_dados->>'recebido_por') ||
+          case when coalesce((p_dados->>'sem_nf')::boolean, false) then ' — sem nota fiscal' else ' — NF ' || coalesce(nullif(p_dados->>'nf_numero',''), p.nf_numero) end);
+  perform _status_compra(p.requisicao_id);
+  return st;
+end $$;
+
+-- Cancelar um pedido que ainda não chegou (estorna o caixa ou devolve o crédito)
+create or replace function public.cancelar_pedido(p_pedido uuid, p_motivo text) returns void
+language plpgsql security definer set search_path = public as $$
+declare p pedidos_compra; idxs int[];
+begin
+  if not posso_comprar() then raise exception 'Sem permissão'; end if;
+  if coalesce(trim(p_motivo),'') = '' then raise exception 'Informe o motivo'; end if;
+  select * into p from pedidos_compra where id = p_pedido and escola_id = minha_escola() for update;
+  if p.id is null or p.status not in ('aguardando_retirada','aguardando_entrega') then raise exception 'Só dá para cancelar pedido que ainda não foi recebido'; end if;
+  update pedidos_compra set status = 'cancelado', obs_recebimento = 'Cancelado: ' || p_motivo where id = p.id;
+  if p.lancamento_id is not null then
+    insert into lancamentos (escola_id, tipo, valor, descricao, categoria, origem, estorno_de, fornecedor, recurso)
+    select escola_id, 'entrada', valor, 'Estorno: ' || descricao || ' (pedido cancelado — ' || p_motivo || ')', categoria, 'estorno', id, fornecedor, recurso
+      from lancamentos where id = p.lancamento_id and not estornado;
+    update lancamentos set estornado = true where id = p.lancamento_id;
+  end if;
+  if p.forma_pagamento = 'credito_loja' and p.fornecedor_id is not null then
+    update fornecedores set saldo_credito = saldo_credito + p.valor_total where id = p.fornecedor_id;
+  end if;
+  select array_agg(idx) into idxs from compra_itens where pedido_id = p.id;
+  update requisicoes set itens = (select jsonb_agg(case when ord::int = any(idxs) then e - 'pedido_id' else e end order by ord)
+                                    from jsonb_array_elements(itens) with ordinality t(e, ord))
+   where id = p.requisicao_id;
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao, comentario)
+  values (p.escola_id, p.requisicao_id, 'compra', 'pedido cancelado', coalesce(p.numero_pedido, 's/ nº') || ' — ' || p_motivo);
+  perform _status_compra(p.requisicao_id);
+end $$;
+
+-- Devolução ao fornecedor (defeito, errado, sobrou…): reembolso em dinheiro, crédito na loja, troca ou nada
+create or replace function public.devolver_ao_fornecedor(p_item uuid, p_qtd numeric, p_motivo text, p_reembolso text, p_valor numeric default null, p_previsto date default null)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare ci compra_itens; p pedidos_compra; d uuid; val numeric; l record; resta numeric; usa numeric;
+begin
+  if not (posso_comprar() or tenho_perm('almoxarifado')) then raise exception 'Sem permissão'; end if;
+  select * into ci from compra_itens where id = p_item and escola_id = minha_escola() for update;
+  if ci.id is null then raise exception 'Item não encontrado'; end if;
+  select * into p from pedidos_compra where id = ci.pedido_id;
+  if coalesce(trim(p_motivo),'') = '' then raise exception 'Informe o motivo da devolução'; end if;
+  if p_qtd <= 0 or p_qtd > ci.recebida - ci.devolvida then raise exception 'Quantidade inválida (máximo %)', ci.recebida - ci.devolvida; end if;
+  if p_reembolso not in ('dinheiro','credito_loja','troca','nenhum') then raise exception 'Escolha o tipo de reembolso'; end if;
+  if p_reembolso = 'credito_loja' and p.fornecedor_id is null then raise exception 'Crédito na loja só para fornecedor cadastrado'; end if;
+  val := coalesce(p_valor, p_qtd * ci.valor_unit);
+  -- tira do estoque: primeiro do lote desta compra
+  if ci.item_id is not null then
+    resta := p_qtd * ci.fator;
+    for l in select id, saldo from lotes where pedido_id = p.id and item_id = ci.item_id and saldo > 0 order by entrada_em loop
+      exit when resta <= 0;
+      usa := least(l.saldo, resta);
+      insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id, lote_id)
+      values (ci.escola_id, ci.item_id, 'saida', usa, 'Devolução ao fornecedor: ' || p_motivo, ci.requisicao_id, l.id);
+      resta := resta - usa;
+    end loop;
+    if resta > 0 then
+      insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id)
+      values (ci.escola_id, ci.item_id, 'saida', resta, 'Devolução ao fornecedor: ' || p_motivo, ci.requisicao_id);
+    end if;
+  end if;
+  update compra_itens set devolvida = devolvida + p_qtd where id = ci.id;
+  insert into devolucoes_fornecedor (escola_id, pedido_id, compra_item_id, qtd, motivo, reembolso, valor, previsto_em, status, concluida_em)
+  values (ci.escola_id, p.id, ci.id, p_qtd, p_motivo, p_reembolso, val, p_previsto,
+          case when p_reembolso in ('credito_loja','nenhum') then 'concluida' else 'aguardando' end,
+          case when p_reembolso in ('credito_loja','nenhum') then now() end)
+  returning id into d;
+  if p_reembolso = 'credito_loja' then update fornecedores set saldo_credito = saldo_credito + val where id = p.fornecedor_id; end if;
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao, comentario)
+  values (ci.escola_id, ci.requisicao_id, 'devolucao', 'em devolução ao fornecedor', ci.descricao || ': ' || p_qtd || ' — ' || p_motivo || ' — ' ||
+          case p_reembolso when 'dinheiro' then 'loja vai devolver o dinheiro' when 'credito_loja' then 'ficou como crédito na loja' when 'troca' then 'troca pelo mesmo item' else 'sem reembolso' end);
+  return d;
+end $$;
+
+-- Concluir devolução: dinheiro voltou (entra no caixa) ou a troca chegou (volta ao estoque com o mesmo preço)
+create or replace function public.concluir_devolucao(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare d devolucoes_fornecedor; ci compra_itens; p pedidos_compra; lid uuid;
+begin
+  if not (posso_comprar() or tenho_perm('almoxarifado')) then raise exception 'Sem permissão'; end if;
+  select * into d from devolucoes_fornecedor where id = p_id and escola_id = minha_escola() for update;
+  if d.id is null or d.status <> 'aguardando' then raise exception 'Devolução já concluída'; end if;
+  select * into ci from compra_itens where id = d.compra_item_id;
+  select * into p from pedidos_compra where id = d.pedido_id;
+  if d.reembolso = 'dinheiro' then
+    if not posso_comprar() then raise exception 'Só o Financeiro registra o dinheiro devolvido'; end if;
+    insert into lancamentos (escola_id, tipo, valor, descricao, categoria, origem, ref_id, fornecedor, recurso)
+    values (d.escola_id, 'entrada', d.valor, 'Reembolso de devolução — ' || ci.descricao || ' (' || p.fornecedor_nome || ')', 'compras', 'compra', p.requisicao_id, p.fornecedor_nome, p.recurso);
+  elsif d.reembolso = 'troca' and ci.item_id is not null then
+    insert into lotes (escola_id, item_id, pedido_id, fornecedor_id, marca, valor_unit, qtd_inicial, saldo, origem)
+    values (d.escola_id, ci.item_id, p.id, p.fornecedor_id, ci.marca, ci.valor_unit / nullif(ci.fator, 0), d.qtd * ci.fator, 0, 'Troca — ' || p.fornecedor_nome)
+    returning id into lid;
+    insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id, lote_id)
+    values (d.escola_id, ci.item_id, 'entrada', d.qtd * ci.fator, 'Troca recebida do fornecedor', ci.requisicao_id, lid);
+    update compra_itens set devolvida = devolvida - d.qtd where id = ci.id;
+  end if;
+  update devolucoes_fornecedor set status = 'concluida', concluida_em = now() where id = d.id;
+end $$;
+
+-- Requisição de material: escolhe o lote (estoque antigo ou novo) e respeita a unidade de baixa
+drop function if exists public.atender_requisicao(uuid, numeric[]);
+create or replace function public.atender_requisicao(p_id uuid, p_qtds numeric[], p_lotes uuid[] default null) returns text
+language plpgsql security definer set search_path = public as $$
+declare r requisicoes; novos jsonb := '[]'; x jsonb; i int := 0; q numeric; sol numeric; ate numeric; tudo boolean := true; st text; fat numeric; lt uuid; vu numeric;
+begin
+  if not tenho_perm('almoxarifado') then raise exception 'Só o almoxarifado atende requisições'; end if;
+  select * into r from requisicoes where id = p_id and escola_id = minha_escola() for update;
+  if r.id is null or r.tipo <> 'material' or r.status not in ('pendente_almox','parcial') then raise exception 'Requisição não está aguardando atendimento'; end if;
+  for x in select * from jsonb_array_elements(r.itens) loop
+    i := i + 1;
+    sol := coalesce((x->>'qtd')::numeric, 0); ate := coalesce((x->>'atendida')::numeric, 0);
+    fat := coalesce(nullif(x->>'fator','')::numeric, 1);
+    q := least(greatest(coalesce(p_qtds[i], 0), 0), sol - ate);
+    lt := case when p_lotes is not null and array_length(p_lotes, 1) >= i then p_lotes[i] end;
+    if lt is not null and not exists (select 1 from lotes where id = lt and item_id = nullif(x->>'item_id','')::uuid) then lt := null; end if;
+    if q > 0 and coalesce(x->>'item_id','') <> '' then
+      vu := (select valor_unit from lotes where id = lt);
+      insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id, lote_id, valor_unit)
+      values (r.escola_id, (x->>'item_id')::uuid, 'saida', q * fat, 'Requisição #' || r.numero || coalesce(' (' || (x->>'unidade') || ')', ''), r.id, lt, vu);
+      ate := ate + q;
+      if lt is not null then x := x || jsonb_build_object('lote_id', lt); end if;
+    end if;
+    if ate < sol then tudo := false; end if;
+    novos := novos || jsonb_build_array(x || jsonb_build_object('atendida', ate));
+  end loop;
+  st := case when tudo then 'entregue' else 'parcial' end;
+  update requisicoes set itens = novos, status = st, atendido_por = auth.uid() where id = r.id;
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao) values (r.escola_id, r.id, 'pendente_almox', case when tudo then 'atendida' else 'atendida parcialmente' end);
+  if r.solicitante is not null then
+    perform notificar(r.escola_id, r.solicitante, 'Requisição de material nº ' || r.numero || (case when tudo then ' atendida' else ' atendida parcialmente' end), r.titulo, '#/requisicoes/' || r.id, 'material');
+  end if;
+  return st;
+end $$;
+
+create or replace function public.devolver_requisicao(p_id uuid, p_idx int, p_qtd numeric, p_sucata boolean default false) returns void
+language plpgsql security definer set search_path = public as $$
+declare r requisicoes; x jsonb; ate numeric; dev numeric; fat numeric; lt uuid;
+begin
+  if not tenho_perm('almoxarifado') then raise exception 'Só o almoxarifado registra devoluções'; end if;
+  select * into r from requisicoes where id = p_id and escola_id = minha_escola() for update;
+  if r.id is null then raise exception 'Requisição não encontrada'; end if;
+  x := r.itens -> (p_idx - 1);
+  ate := coalesce((x->>'atendida')::numeric, 0); dev := coalesce((x->>'devolvida')::numeric, 0);
+  fat := coalesce(nullif(x->>'fator','')::numeric, 1);
+  lt := nullif(x->>'lote_id','')::uuid;
+  if lt is not null and not exists (select 1 from lotes where id = lt) then lt := null; end if;
+  if p_qtd <= 0 or p_qtd > ate - dev then raise exception 'Quantidade de devolução inválida (máximo %)', ate - dev; end if;
+  if not p_sucata and coalesce(x->>'item_id','') <> '' then
+    insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id, lote_id)
+    values (r.escola_id, (x->>'item_id')::uuid, 'entrada', p_qtd * fat, 'Devolução da requisição #' || r.numero, r.id, lt);
+  end if;
+  x := x || jsonb_build_object('devolvida', dev + p_qtd,
+         'sucata', coalesce((x->>'sucata')::numeric, 0) + case when p_sucata then p_qtd else 0 end);
+  update requisicoes set itens = jsonb_set(itens, array[(p_idx - 1)::text], x) where id = r.id;
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao, comentario)
+  values (r.escola_id, r.id, 'devolucao', case when p_sucata then 'retornou como sucata' else 'devolvido ao estoque' end, (x->>'descricao') || ': ' || p_qtd);
+end $$;
+
+-- Itens abaixo do mínimo (para gerar requisição de compra num toque)
+create or replace function public.itens_para_comprar() returns table (item_id uuid, nome text, unidade text, quantidade numeric, minimo numeric, ultimo_fornecedor uuid, ultimo_fornecedor_nome text, ultimo_valor numeric, ultima_unidade text)
+language sql stable security definer set search_path = public as $$
+  select i.id, i.nome, i.unidade, i.quantidade, i.minimo, u.fornecedor_id, u.fornecedor_nome, u.valor_unit, u.unidade
+    from itens i
+    left join lateral (select p.fornecedor_id, p.fornecedor_nome, ci.valor_unit, ci.unidade from compra_itens ci join pedidos_compra p on p.id = ci.pedido_id
+                        where ci.item_id = i.id and p.status <> 'cancelado' order by p.data_compra desc, ci.created_at desc limit 1) u on true
+   where i.escola_id = minha_escola() and i.ativo and i.minimo > 0 and i.quantidade <= i.minimo
+   order by i.nome;
+$$;
+
+-- ===== Carteirinha: todo membro do grêmio já tem a sua =====
+create or replace function public.carteirinha_do_membro() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    if not exists (select 1 from socios where membro_id = new.id) then
+      insert into socios (escola_id, nome, tipo, matricula, turma, membro_id)
+      values (new.escola_id, new.nome, 'membro', new.matricula, new.turma, new.id);
+    end if;
+  else
+    update socios set nome = new.nome, matricula = coalesce(new.matricula, matricula), turma = coalesce(new.turma, turma),
+                      ativo = case when new.ativo then ativo else false end
+     where membro_id = new.id;
+    if not found and new.ativo then
+      insert into socios (escola_id, nome, tipo, matricula, turma, membro_id)
+      values (new.escola_id, new.nome, 'membro', new.matricula, new.turma, new.id);
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists membros_carteirinha on public.membros;
+create trigger membros_carteirinha after insert or update of nome, matricula, turma, ativo on public.membros
+  for each row execute function public.carteirinha_do_membro();
+insert into public.socios (escola_id, nome, tipo, matricula, turma, membro_id)
+select m.escola_id, m.nome, 'membro', m.matricula, m.turma, m.id from public.membros m
+ where m.ativo and not exists (select 1 from public.socios s where s.membro_id = m.id);
+
+create or replace function public.minha_carteirinha() returns socios
+language sql stable security definer set search_path = public as $$
+  select * from socios where membro_id = auth.uid() order by created_at limit 1;
+$$;
+
+-- ===== Reservas: qualquer membro pede, a Presidência aprova, com dados completos =====
+create or replace function public.nova_solicitacao() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.solicitante := auth.uid();
+  new.setor := coalesce(new.setor, meu_setor());
+  new.status := 'pendente'; new.etapa := 0;
+  new.etapas := case new.tipo
+    when 'orcamento' then '{financeiro,presidencia}'::text[]
+    when 'despesa' then '{presidencia,financeiro}'::text[]
+    when 'projeto' then '{presidencia,escola}'::text[]
+    else '{presidencia}'::text[] end;
+  if new.tipo = 'reserva' then
+    if new.espaco_id is null or new.inicio is null or new.fim is null or new.fim <= new.inicio then
+      raise exception 'Informe o espaço, o início e o fim da reserva';
+    end if;
+    if new.inicio < now() - interval '10 minutes' then raise exception 'A reserva precisa ser para uma data futura'; end if;
+    if coalesce(new.dados->>'finalidade','') = '' or coalesce(new.dados->>'responsavel','') = '' or coalesce(new.dados->>'contato','') = ''
+       or coalesce(nullif(new.dados->>'participantes','')::int, 0) <= 0 then
+      raise exception 'Preencha finalidade, responsável no local, contato e número de pessoas';
+    end if;
+    if exists (select 1 from espacos e where e.id = new.espaco_id and e.capacidade is not null and e.capacidade < (new.dados->>'participantes')::int) then
+      raise exception 'O número de pessoas passa da capacidade do espaço';
+    end if;
+    if reserva_conflita(new.espaco_id, new.inicio, new.fim) then raise exception 'Este espaço já está reservado nesse horário'; end if;
+  end if;
+  if new.tipo = 'despesa' and coalesce(new.valor, 0) <= 0 then raise exception 'Informe o valor da despesa'; end if;
+  if new.tipo = 'orcamento' and jsonb_array_length(coalesce(new.dados->'itens', '[]')) = 0 and coalesce(new.valor, 0) <= 0 then
+    raise exception 'Detalhe o orçamento: itens e valores';
+  end if;
+  return new;
+end $$;
+update public.solicitacoes set etapas = '{presidencia}' where tipo = 'reserva' and status = 'pendente' and etapas = '{espacos}';
+
+create or replace function public.decidir_solicitacao(p_id uuid, p_aprovar boolean, p_comentario text default null)
+returns text language plpgsql security definer set search_path = public as $$
+declare r solicitacoes; et text; novo text;
+begin
+  select * into r from solicitacoes where id = p_id and escola_id = minha_escola() for update;
+  if r.id is null or r.status <> 'pendente' then raise exception 'Esta solicitação não está aguardando decisão'; end if;
+  et := r.etapas[r.etapa + 1];
+  if (et = 'presidencia' and not tenho_perm('aprovar_presidencia'))
+     or (et = 'financeiro' and not tenho_perm('aprovar_financeiro'))
+     or (et = 'escola' and not sou_adm_escola())
+     or (et = 'espacos' and not (tenho_perm('espacos') or sou_adm_escola())) then
+    raise exception 'Você não decide esta etapa';
+  end if;
+  if not p_aprovar and coalesce(trim(p_comentario),'') = '' then raise exception 'Informe o motivo da recusa'; end if;
+  insert into solicitacao_historico (escola_id, solicitacao_id, etapa, decisao, comentario)
+  values (r.escola_id, r.id, et, case when p_aprovar then 'aprovada' else 'recusada' end, p_comentario);
+  if not p_aprovar then
+    update solicitacoes set status = 'recusada' where id = r.id;
+    perform notificar(r.escola_id, r.solicitante, 'Solicitação nº ' || r.numero || ' recusada', r.titulo || ' — ' || p_comentario, '#/solicitacoes/' || r.id, 'solicitacao');
+    return 'recusada';
+  end if;
+  if r.etapa + 1 >= array_length(r.etapas, 1) then
+    if r.tipo = 'reserva' and reserva_conflita(r.espaco_id, r.inicio, r.fim, r.id) then
+      raise exception 'Já existe uma reserva aprovada nesse horário';
+    end if;
+    update solicitacoes set status = 'aprovada', etapa = etapa + 1 where id = r.id;
+    if r.tipo = 'despesa' then
+      insert into lancamentos (escola_id, tipo, valor, descricao, categoria, origem, ref_id, nota_arquivo)
+      values (r.escola_id, 'saida', r.valor, 'Despesa #' || r.numero || ' — ' || r.titulo, 'despesas', 'despesa', r.id,
+              (select id from arquivos where id = r.anexo));
+    end if;
+    perform notificar(r.escola_id, r.solicitante, 'Solicitação nº ' || r.numero || ' aprovada', r.titulo, '#/solicitacoes/' || r.id, 'solicitacao');
+    novo := 'aprovada';
+  else
+    update solicitacoes set etapa = etapa + 1 where id = r.id; novo := 'pendente';
+  end if;
+  return novo;
+end $$;
+
+-- ===== Regras de acesso v6 =====
+do $$ declare t text; begin
+  foreach t in array array['fornecedores','precos_fornecedor','lotes','pedidos_compra','compra_itens','devolucoes_fornecedor'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute (select coalesce(string_agg(format('drop policy if exists %I on public.%I;', policyname, t), ' '), 'select 1')
+               from pg_policies where schemaname = 'public' and tablename = t);
+    execute format('create policy ler on public.%I for select using (escola_id = public.minha_escola())', t);
+  end loop;
+end $$;
+create policy gerir on public.fornecedores for all
+  using (escola_id = minha_escola() and (posso_comprar() or tenho_perm('almoxarifado')))
+  with check (escola_id = minha_escola() and (posso_comprar() or tenho_perm('almoxarifado')));
+-- o saldo de crédito na loja só muda pelas funções
+create or replace function public.proteger_fornecedor() returns trigger
+language plpgsql as $$
+begin
+  if current_user in ('authenticated','anon') and new.saldo_credito is distinct from old.saldo_credito then
+    new.saldo_credito := old.saldo_credito;
+  end if;
+  return new;
+end $$;
+drop trigger if exists fornecedores_proteger on public.fornecedores;
+create trigger fornecedores_proteger before update on public.fornecedores for each row execute function public.proteger_fornecedor();
+create or replace function public.fornecedor_novo() returns trigger
+language plpgsql as $$
+begin
+  if current_user in ('authenticated','anon') then new.saldo_credito := 0; end if;
+  return new;
+end $$;
+drop trigger if exists fornecedores_novo on public.fornecedores;
+create trigger fornecedores_novo before insert on public.fornecedores for each row execute function public.fornecedor_novo();
+-- pedidos: só dá para completar dados (rastreio, prazo, nº do pedido) direto; o resto é pelas funções
+create policy completar on public.pedidos_compra for update using (escola_id = minha_escola() and posso_comprar()) with check (escola_id = minha_escola());
+create or replace function public.proteger_pedido() returns trigger
+language plpgsql as $$
+begin
+  if current_user in ('authenticated','anon') then
+    if (to_jsonb(new) - '{numero_pedido,prazo_entrega,rastreio,local_retirada,pagamento_obs,recurso_obs}'::text[])
+       is distinct from (to_jsonb(old) - '{numero_pedido,prazo_entrega,rastreio,local_retirada,pagamento_obs,recurso_obs}'::text[]) then
+      raise exception 'Use as opções da tela para alterar este pedido';
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists pedidos_proteger on public.pedidos_compra;
+create trigger pedidos_proteger before update on public.pedidos_compra for each row execute function public.proteger_pedido();
+
+revoke execute on function public.fornecedor_novo() from public, anon, authenticated;
+
 -- ---------------------------------------------------------------------
 -- 15. PERMISSÕES DE EXECUÇÃO
 -- ---------------------------------------------------------------------

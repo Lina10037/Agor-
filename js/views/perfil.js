@@ -1,5 +1,8 @@
 import { h, clear, erro, toast, btn, badge } from '../lib/ui.js';
-import { sb, q } from '../lib/supa.js';
+import { sb, q, rpc } from '../lib/supa.js';
+import { padAssinatura } from '../lib/assinatura.js';
+import { cartao, carteirinhaValida } from '../lib/carteirinha.js';
+import { urlAssinadaPorId } from '../lib/files.js';
 import { S, PERMISSOES } from '../lib/state.js';
 import { sair } from '../app.js';
 
@@ -26,5 +29,29 @@ export default async function (el) {
           if (s1.value !== s2.value) return toast('As senhas não são iguais.', 'bad');
           try { await q(sb.auth.updateUser({ password: s1.value })); s1.value = s2.value = ''; toast('Senha alterada', 'ok'); } catch (e) { erro(e); }
         }, 'primary'))),
+    S.membro && !S.tecnico ? h('div', { class: 'grid c2', style: { marginTop: '1rem' } }, cardCarteirinha(), cardAssinatura()) : null,
     h('div', { style: { marginTop: '1rem' } }, btn('Sair da conta', sair, 'bad', 'out')));
+}
+
+function cardCarteirinha() {
+  const box = h('div', { class: 'card' }, h('h2', {}, 'Minha carteirinha'), h('p', { class: 'small muted' }, 'Carregando…'));
+  rpc('minha_carteirinha').then(async c => {
+    if (!c?.id) return clear(box, h('h2', {}, 'Minha carteirinha'), h('p', { class: 'small muted' }, 'Sua carteirinha ainda não foi gerada.'));
+    const foto = c.foto_arquivo ? await urlAssinadaPorId(c.foto_arquivo).catch(() => null) : null;
+    clear(box, h('h2', {}, 'Minha carteirinha'), cartao(c, { escola: S.escola?.nome, cor: S.escola?.cor, fotoUrl: foto, valido: carteirinhaValida(c) }),
+      h('p', { class: 'small muted' }, 'Todo membro do grêmio já tem a carteirinha. Mostre o QR Code na portaria e nas reuniões.'));
+  }).catch(e => clear(box, h('h2', {}, 'Minha carteirinha'), h('p', { class: 'small' }, e.message)));
+  return box;
+}
+
+function cardAssinatura() {
+  const pad = padAssinatura(S.membro.assinatura_img);
+  return h('div', { class: 'card' }, h('h2', {}, 'Minha assinatura'),
+    h('p', { class: 'small muted' }, 'Desenhe com o dedo. Ela aparece em tudo que você aprovar (requisições, orçamentos, reservas…) junto com seu nome, cargo, data e um código.'),
+    pad.el,
+    h('div', { class: 'row', style: { marginTop: '.5rem' } },
+      btn('Limpar', () => pad.limpar(), 'ghost'),
+      btn('Salvar assinatura', async () => {
+        try { const img = pad.imagem(); await rpc('salvar_assinatura', { p_img: img }); S.membro.assinatura_img = img; toast(img ? 'Assinatura salva' : 'Assinatura removida', 'ok'); } catch (e) { erro(e); }
+      }, 'primary')));
 }

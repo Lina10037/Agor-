@@ -1,26 +1,23 @@
 import { h, clear, dt, money, num, empty, erro, toast, formModal, confirmar, modal, btn, icon, badge, tabs } from '../lib/ui.js';
 import { sb, q, rpc } from '../lib/supa.js';
 import { S, pode, SETORES, membrosDaEscola, nomeMembro } from '../lib/state.js';
-import { enviarArquivo, urlArquivoPorId } from '../lib/files.js';
 import { etapasQueEuDecido } from './inicio.js';
+import { novaCompra, detalheCompra, ST_COMPRA, acompanhar, possoComprar } from './compras.js';
 
 export const STATUS = {
   pendente_almox: ['Aguardando almoxarifado', 'warn'],
   parcial: ['Atendida parcialmente', 'brand'],
   fechada: ['Fechada', ''],
-  pendente_presidencia: ['Aguardando Presidência', 'warn'],
-  pendente_financeiro: ['Aguardando Financeiro', 'warn'],
-  pendente_escola: ['Aguardando ADM da escola', 'warn'],
-  aprovada: ['Aprovada — comprar', 'brand'],
-  comprada: ['Comprada', 'ok'],
   entregue: ['Atendida', 'ok'],
-  recusada: ['Recusada', 'bad'],
-  cancelada: ['Cancelada', ''],
+  ...ST_COMPRA,
 };
-const ETAPA = { pendente_almox: 'Almoxarifado', pendente_presidencia: 'Presidência', pendente_financeiro: 'Financeiro', pendente_escola: 'ADM da escola' };
 
 export default async function render(el, args, filtro) {
   if (args?.[0]) return detalhe(el, args[0]);
+  if (filtro === 'acompanhar') {
+    clear(el, h('div', { class: 'head' }, h('h1', {}, 'Requisições')), tabs(abasBase(etapasQueEuDecido()), 'acompanhar', k => render(el, [], k)), h('div'));
+    return acompanhar(el.lastChild);
+  }
   const etapas = etapasQueEuDecido();
   filtro = filtro || (etapas.length ? 'minha_acao' : 'minhas');
   const lista = await q(sb.from('requisicoes').select('*').order('created_at', { ascending: false }).limit(300));
@@ -29,13 +26,12 @@ export default async function render(el, args, filtro) {
     minhas: lista.filter(r => r.solicitante === S.user.id),
     todas: lista,
   };
-  const abas = [['minhas', 'Minhas'], ['todas', 'Todas']];
-  if (etapas.length) abas.unshift(['minha_acao', `Para eu decidir (${filtros.minha_acao.length})`]);
+  const abas = abasBase(etapas, filtros.minha_acao.length);
   const mostrar = filtros[filtro] || [];
   clear(el,
     h('div', { class: 'head' }, h('h1', {}, 'Requisições'),
-      h('div', { class: 'row' }, btn('Pedir material', () => nova('material', el), '', 'box'), btn('Pedir compra', () => nova('compra', el), 'primary', 'cart'))),
-    h('p', { class: 'small muted' }, 'Material: sai do almoxarifado. Compra: Presidência → Financeiro → (ADM da escola, se passar do limite) → Tesouraria compra e registra a nota.'),
+      h('div', { class: 'row' }, btn('Pedir material', () => nova('material', el), '', 'box'), btn('Requisição de compra', () => novaCompra(), 'primary', 'cart'))),
+    h('p', { class: 'small muted' }, 'Material: sai do almoxarifado. Compra: Presidência → Financeiro → (responsável da escola, quando precisar) → Financeiro compra → recebimento com nota fiscal → almoxarifado.'),
     tabs(abas, filtro, k => render(el, [], k)),
     mostrar.length ? h('div', { class: 'card' }, h('ul', { class: 'list' }, mostrar.map(r => h('li', { class: 'click', onclick: () => { location.hash = '#/requisicoes/' + r.id; } },
       icon(r.tipo === 'compra' ? 'cart' : 'box'),
@@ -44,61 +40,74 @@ export default async function render(el, args, filtro) {
       badge(...STATUS[r.status]))))) : empty('Nenhuma requisição aqui.', 'cart'));
 }
 
-async function minhaSala() {
-  const salas = await q(sb.from('salas').select('id,tipo,setor').in('tipo', ['setor', 'geral']));
-  return (salas.find(s => s.setor === S.cargo?.setor) || salas.find(s => s.tipo === 'geral'))?.id;
+function abasBase(etapas, n = 0) {
+  const abas = [['minhas', 'Minhas'], ['todas', 'Todas']];
+  if (etapas.length) abas.unshift(['minha_acao', `Para eu decidir (${n})`]);
+  if (possoComprar() || pode('almoxarifado')) abas.push(['acompanhar', 'Acompanhar compras']);
+  return abas;
 }
 
-async function nova(tipo, el) {
-  const itensAlmox = tipo === 'material' ? await q(sb.from('itens').select('id,nome,quantidade,unidade').gt('quantidade', 0).order('nome')) : [];
-  if (tipo === 'material' && !itensAlmox.length) return toast('O almoxarifado não tem itens disponíveis. Faça um pedido de compra.', 'bad');
+async function nova(tipo) {
+  if (tipo === 'compra') return novaCompra();
+  const [itensAlmox, lotes] = await Promise.all([
+    q(sb.from('itens').select('id,nome,quantidade,unidade,conversoes,unidade_baixa,exige_os,marca').gt('quantidade', 0).eq('ativo', true).order('nome')),
+    q(sb.from('lotes').select('item_id,marca,saldo').gt('saldo', 0))]);
+  if (!itensAlmox.length) return toast('O almoxarifado não tem itens disponíveis. Faça uma requisição de compra.', 'bad');
+  const marcasDe = id => [...new Set(lotes.filter(l => l.item_id === id && l.marca).map(l => l.marca))];
   const linhas = h('div', { class: 'stack' });
+  const avisoOS = h('div', { class: 'small', style: { color: 'var(--warn)' } });
+  const checarOS = () => {
+    const exige = [...linhas.querySelectorAll('[data-linha] select[data-k=item_id]')].map(s => itensAlmox.find(i => i.id === s.value)).filter(i => i?.exige_os);
+    avisoOS.textContent = exige.length ? `Atenção: ${exige.map(i => i.nome).join(', ')} só sai com ordem de serviço — escolha a O.S. abaixo.` : '';
+  };
   const addLinha = () => {
-    const ln = tipo === 'material'
-      ? h('div', { class: 'row', 'data-linha': '1' },
-        h('select', { class: 'grow', 'data-k': 'item_id' }, itensAlmox.map(i => h('option', { value: i.id }, `${i.nome} (disp. ${num(i.quantidade)} ${i.unidade})`))),
-        h('input', { type: 'number', min: '0.01', step: '0.01', value: '1', style: { width: '90px' }, 'data-k': 'qtd' }),
-        h('button', { class: 'btn sm ghost', type: 'button', onclick: () => ln.remove() }, icon('x')))
-      : h('div', { class: 'row', 'data-linha': '1' },
-        h('input', { class: 'grow', placeholder: 'Item', 'data-k': 'descricao', style: { minWidth: '140px' } }),
-        h('input', { type: 'number', min: '0.01', step: '0.01', value: '1', style: { width: '80px' }, 'data-k': 'qtd', title: 'Quantidade' }),
-        h('input', { type: 'number', min: '0', step: '0.01', placeholder: 'R$ un.', style: { width: '110px' }, 'data-k': 'valor', title: 'Valor unitário estimado' }),
-        h('button', { class: 'btn sm ghost', type: 'button', onclick: () => ln.remove() }, icon('x')));
-    linhas.append(ln);
+    const sel = h('select', { class: 'grow', 'data-k': 'item_id' }, itensAlmox.map(i => h('option', { value: i.id }, `${i.nome} (disp. ${num(i.quantidade)} ${i.unidade})${i.exige_os ? ' · exige O.S.' : ''}`)));
+    const un = h('select', { 'data-k': 'unidade', style: { width: '120px' } });
+    const marca = h('select', { 'data-k': 'marca', style: { width: '140px' } });
+    const qtd = h('input', { type: 'number', min: '0.01', step: '0.01', value: '1', style: { width: '90px' }, 'data-k': 'qtd' });
+    const trocar = () => {
+      const it = itensAlmox.find(i => i.id === sel.value);
+      const uns = [it.unidade, ...(it.conversoes || []).map(c => c.unidade)];
+      clear(un, uns.map(u => h('option', { value: u, selected: u === (it.unidade_baixa || it.unidade) }, u === it.unidade ? u : `${u} (${it.conversoes.find(c => c.unidade === u).fator} ${it.unidade})`)));
+      un.style.display = uns.length > 1 ? '' : 'none';
+      const ms = marcasDe(it.id);
+      clear(marca, h('option', { value: '' }, 'Qualquer marca'), ms.map(m => h('option', { value: m }, m)));
+      marca.style.display = ms.length > 1 ? '' : 'none';
+      checarOS();
+    };
+    sel.addEventListener('change', trocar);
+    const ln = h('div', { class: 'row', 'data-linha': '1' }, sel, qtd, un, marca,
+      h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { ln.remove(); checarOS(); } }, icon('x')));
+    linhas.append(ln); trocar();
   };
   addLinha();
-  const titulo = h('input', { placeholder: tipo === 'compra' ? 'ex.: Material para a gincana' : 'ex.: Bolas para o interclasse' });
-  const [osAbertas, setoresL] = tipo === 'material' ? await Promise.all([
+  const titulo = h('input', { placeholder: 'ex.: Bolas para o interclasse' });
+  const [osAbertas, setoresL] = await Promise.all([
     q(sb.from('ordens_servico').select('id,numero,titulo').not('status', 'in', '(concluida,cancelada)').order('numero', { ascending: false }).limit(100)),
-    rpc('setores_da_escola')]) : [[], []];
+    rpc('setores_da_escola')]);
   const osSel = h('select', {}, h('option', { value: '' }, 'Nenhuma'), osAbertas.map(o => h('option', { value: o.id }, `O.S. nº ${o.numero} — ${o.titulo}`)));
   const ccSel = h('select', {}, setoresL.map(x => h('option', { value: x.setor, selected: x.setor === S.cargo?.setor }, x.nome)));
   const motivo = h('input', { placeholder: 'ex.: troca de peça quebrada, material para cartazes…' });
   const just = h('textarea', { placeholder: 'Para que vai ser usado?' });
-  const orc = h('input', { type: 'file' });
-  const ok = await modal(tipo === 'compra' ? 'Pedido de compra' : 'Pedido de material', h('div', {},
+  const ok = await modal('Pedido de material', h('div', {},
     h('label', { class: 'f' }, h('span', {}, 'Título *'), titulo),
-    h('div', { class: 'small muted', style: { marginBottom: '.35rem' } }, tipo === 'compra' ? 'Itens (descrição, quantidade, valor unitário estimado)' : 'Itens do almoxarifado e quantidade'),
-    linhas, h('button', { class: 'btn sm', type: 'button', style: { margin: '.5rem 0 1rem' }, onclick: addLinha }, icon('plus'), 'Adicionar item'),
-    tipo === 'material' ? h('div', { class: 'card', style: { background: 'var(--bg)' } }, h('div', { class: 'small', style: { fontWeight: 700, marginBottom: '.4rem' } }, 'Consumo para'),
+    h('div', { class: 'small muted', style: { marginBottom: '.35rem' } }, 'Material, quantidade, unidade de baixa e marca (quando houver mais de uma)'),
+    linhas, h('button', { class: 'btn sm', type: 'button', style: { margin: '.5rem 0 .4rem' }, onclick: addLinha }, icon('plus'), 'Adicionar item'), avisoOS,
+    h('div', { class: 'card', style: { background: 'var(--bg)', marginTop: '.6rem' } }, h('div', { class: 'small', style: { fontWeight: 700, marginBottom: '.4rem' } }, 'Consumo para'),
       h('div', { class: 'grid c2' }, h('label', { class: 'f' }, h('span', {}, 'Ordem de serviço'), osSel), h('label', { class: 'f' }, h('span', {}, 'Centro de custo (setor)'), ccSel)),
-      h('label', { class: 'f' }, h('span', {}, 'Motivo / motivo de troca'), motivo)) : null,
-    h('label', { class: 'f' }, h('span', {}, 'Justificativa'), just),
-    tipo === 'compra' ? h('label', { class: 'f' }, h('span', {}, 'Orçamento (foto ou PDF, opcional)'), orc) : null),
-    { wide: true, actions: [{ label: 'Cancelar', value: false }, { label: 'Enviar pedido', cls: 'primary', value: true }] });
+      h('label', { class: 'f' }, h('span', {}, 'Motivo / motivo de troca'), motivo)),
+    h('label', { class: 'f' }, h('span', {}, 'Justificativa'), just)),
+  { wide: true, actions: [{ label: 'Cancelar', value: false }, { label: 'Enviar pedido', cls: 'primary', value: true }] });
   if (!ok) return;
   const itens = [...linhas.querySelectorAll('[data-linha]')].map(ln => {
-    const o = {};
-    ln.querySelectorAll('[data-k]').forEach(i => { o[i.dataset.k] = i.type === 'number' ? Number(i.value || 0) : i.value.trim(); });
-    if (o.item_id) o.descricao = itensAlmox.find(i => i.id === o.item_id)?.nome;
-    return o;
-  }).filter(o => (o.item_id || o.descricao) && o.qtd > 0);
+    const g = k => ln.querySelector(`[data-k=${k}]`);
+    const it = itensAlmox.find(i => i.id === g('item_id').value);
+    return { item_id: it.id, descricao: it.nome, qtd: Number(g('qtd').value || 0), unidade: g('unidade').value || it.unidade, marca: g('marca').value || null };
+  }).filter(o => o.qtd > 0);
   if (!titulo.value.trim() || !itens.length) return toast('Preencha o título e pelo menos um item.', 'bad');
   try {
-    let orcamento_arquivo = null;
-    if (orc.files[0]) orcamento_arquivo = (await enviarArquivo(orc.files[0], await minhaSala(), { categoria: 'orçamento' })).id;
-    const extra = tipo === 'material' ? { os_id: osSel.value || null, centro_custo: ccSel.value || null, motivo: motivo.value.trim() || null } : {};
-    const r = await q(sb.from('requisicoes').insert({ tipo, titulo: titulo.value.trim(), justificativa: just.value || null, itens, orcamento_arquivo, ...extra }).select().single());
+    const r = await q(sb.from('requisicoes').insert({ tipo: 'material', titulo: titulo.value.trim(), justificativa: just.value || null, itens,
+      os_id: osSel.value || null, centro_custo: ccSel.value || null, motivo: motivo.value.trim() || null }).select().single());
     toast('Pedido enviado!', 'ok');
     location.hash = '#/requisicoes/' + r.id;
   } catch (e) { erro(e); }
@@ -112,57 +121,9 @@ async function detalhe(el, id) {
   ]);
   if (!r) return clear(el, empty('Requisição não encontrada.'));
   if (r.tipo === 'material') return detalheMaterial(el, r, aprov, membros);
-  const etapas = etapasQueEuDecido();
-  const decidir = async aprovar => {
-    const v = await formModal(aprovar ? 'Aprovar' : 'Recusar', [{ name: 'c', label: aprovar ? 'Comentário (opcional)' : 'Motivo da recusa', type: 'textarea', required: !aprovar }], {}, { okLabel: aprovar ? 'Aprovar' : 'Recusar' });
-    if (!v) return;
-    try { const novo = await rpc('decidir_requisicao', { p_id: r.id, p_aprovar: aprovar, p_comentario: v.c }); toast(STATUS[novo][0], 'ok'); detalhe(el, id); }
-    catch (e) { erro(e); }
-  };
-  const comprar = async () => {
-    const v = await formModal('Registrar compra', [
-      { name: 'valor', label: 'Valor pago (R$)', type: 'money', required: true, value: r.valor_total },
-      { name: 'nota', label: 'Foto da nota fiscal', type: 'file', accept: 'image/*,application/pdf' },
-    ], {}, { okLabel: 'Registrar' });
-    if (!v) return;
-    try {
-      let nota = null;
-      if (v.nota) {
-        const sala = (await q(sb.from('salas').select('id').eq('setor', 'tesouraria').maybeSingle()))?.id || await minhaSala();
-        nota = (await enviarArquivo(v.nota, sala, { categoria: 'nota fiscal' })).id;
-      }
-      await rpc('registrar_compra', { p_id: r.id, p_valor: v.valor, p_nota: nota });
-      toast('Compra registrada no caixa e itens no almoxarifado', 'ok'); detalhe(el, id);
-    } catch (e) { erro(e); }
-  };
-  const podeDecidir = etapas.includes(r.status) && r.status !== 'aprovada';
-  clear(el,
-    h('a', { href: '#/requisicoes', class: 'small' }, '‹ Requisições'),
-    h('div', { class: 'head' }, h('h1', {}, `#${r.numero} ${r.titulo}`), badge(...STATUS[r.status])),
-    h('div', { class: 'grid c2' },
-      h('div', { class: 'card' },
-        h('div', { class: 'small muted' }, `${r.tipo === 'compra' ? 'Pedido de compra' : 'Pedido de material'} · ${SETORES[r.setor] || 'Escola'} · por ${nomeMembro(membros, r.solicitante)} em ${dt(r.created_at, true)}`),
-        r.justificativa ? h('p', {}, r.justificativa) : null,
-        h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', { class: 'num' }, 'Qtd'), r.tipo === 'compra' ? [h('th', { class: 'num' }, 'Unit.'), h('th', { class: 'num' }, 'Total')] : null)),
-          h('tbody', {}, r.itens.map(i => h('tr', {}, h('td', {}, i.descricao || '—'), h('td', { class: 'num' }, num(i.qtd)),
-            r.tipo === 'compra' ? [h('td', { class: 'num' }, money(i.valor)), h('td', { class: 'num' }, money(i.qtd * (i.valor || 0)))] : null)))),
-        r.tipo === 'compra' ? h('p', { style: { textAlign: 'right', fontWeight: 700 } }, 'Estimado: ' + money(r.valor_total) + (r.valor_pago ? ' · Pago: ' + money(r.valor_pago) : '')) : null,
-        r.orcamento_arquivo ? btn('Ver orçamento', () => urlArquivoPorId(r.orcamento_arquivo).catch(erro), 'sm', 'file') : null,
-        h('div', { class: 'row', style: { marginTop: '1rem' } },
-          podeDecidir ? [btn('Aprovar', () => decidir(true), 'ok', 'check'), btn('Recusar', () => decidir(false), 'bad', 'x')] : null,
-          r.status === 'aprovada' && pode('caixa') ? btn('Registrar compra', comprar, 'primary', 'money') : null,
-          r.solicitante === S.user.id && r.status.startsWith('pendente') ? btn('Cancelar pedido', async () => {
-            if (!await confirmar('Cancelar este pedido?')) return;
-            try { await rpc('cancelar_requisicao', { p_id: r.id }); detalhe(el, id); } catch (e) { erro(e); }
-          }, 'ghost') : null)),
-      h('div', { class: 'card' }, h('h2', {}, 'Histórico'),
-        h('ul', { class: 'list' },
-          h('li', {}, icon('plus'), h('div', { class: 'grow' }, h('div', { class: 't' }, 'Pedido criado'), h('div', { class: 's' }, `${nomeMembro(membros, r.solicitante)} · ${dt(r.created_at, true)}`))),
-          aprov.map(a => h('li', {}, icon(a.decisao === 'aprovada' ? 'check' : 'x'),
-            h('div', { class: 'grow' }, h('div', { class: 't' }, `${ETAPA[a.etapa] || a.etapa}: ${a.decisao}`),
-              h('div', { class: 's' }, `${nomeMembro(membros, a.por)} · ${dt(a.em, true)}`), a.comentario ? h('div', { class: 's' }, '“' + a.comentario + '”') : null))),
-          r.status.startsWith('pendente') ? h('li', {}, icon('help'), h('div', { class: 'grow s' }, 'Próxima etapa: ' + STATUS[r.status][0])) : null))));
+  return detalheCompra(el, r, aprov, membros);
 }
+
 
 // ---------- requisição de material (atendimento parcial, devolução, sucata, fechamento) ----------
 async function detalheMaterial(el, r, aprov, membros) {
@@ -174,15 +135,26 @@ async function detalheMaterial(el, r, aprov, membros) {
   const almox = pode('almoxarifado');
   const aberta = ['pendente_almox', 'parcial'].includes(r.status);
   const atender = async () => {
-    const inputs = r.itens.map(i => h('input', { type: 'number', step: '0.01', min: 0, value: Math.max(0, Number(i.qtd) - Number(i.atendida || 0)), style: { width: '100px' } }));
+    const lotes = ids.length ? await q(sb.from('lotes').select('*').in('item_id', ids).gt('saldo', 0).order('entrada_em')) : [];
+    const inputs = r.itens.map(i => h('input', { type: 'number', step: '0.01', min: 0, value: Math.max(0, Number(i.qtd) - Number(i.atendida || 0)), style: { width: '90px' } }));
+    const selLotes = r.itens.map(i => {
+      const ls = lotes.filter(l => l.item_id === i.item_id && (!i.marca || l.marca === i.marca || !l.marca));
+      if (ls.length < 2) return null;
+      const novo = ls[ls.length - 1];
+      return h('select', {}, ls.map((l, k) => h('option', { value: l.id, selected: k === 0 },
+        `${k === ls.length - 1 ? 'Estoque novo' : 'Estoque antigo'}: ${num(l.saldo)} restantes · ${money(l.valor_unit)}/un${l.marca ? ' · ' + l.marca : ''} · ${dt(l.entrada_em)}${l.id === novo.id ? '' : ''}`)));
+    });
+    const temAntigo = selLotes.some(Boolean);
     const ok = await modal(`Atender requisição nº ${r.numero}`, h('div', {},
       h('p', { class: 'small muted' }, 'Informe quanto está entregando agora de cada item. O que faltar fica pendente para depois.'),
-      h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', { class: 'num' }, 'Pendente'), h('th', { class: 'num' }, 'Em estoque'), h('th', { class: 'num' }, 'Entregar agora'))),
-        h('tbody', {}, r.itens.map((i, k) => h('tr', {}, h('td', {}, i.descricao), h('td', { class: 'num' }, num(Number(i.qtd) - Number(i.atendida || 0))),
-          h('td', { class: 'num' }, num(est(i.item_id).quantidade)), h('td', { class: 'num' }, inputs[k])))))),
-      { wide: true, actions: [{ label: 'Cancelar', value: false }, { label: 'Confirmar entrega', cls: 'primary', value: true }] });
+      temAntigo ? h('p', { class: 'small', style: { color: 'var(--warn)', fontWeight: 600 } }, 'Este material tem estoque antigo ativo. Escolha se quer usar o antigo ou o novo (cada um mantém o preço que foi pago).') : null,
+      h('div', { class: 'stack' }, r.itens.map((i, k) => h('div', { class: 'card', style: { padding: '.6rem', background: 'var(--bg)' } },
+        h('div', { style: { fontWeight: 600 } }, i.descricao + (i.marca ? ` · ${i.marca}` : '')),
+        h('div', { class: 'small muted' }, `Pendente: ${num(Number(i.qtd) - Number(i.atendida || 0))} ${i.unidade || ''} · em estoque: ${num(est(i.item_id).quantidade)} ${est(i.item_id).unidade || ''}${Number(i.fator) > 1 ? ` (1 ${i.unidade} = ${num(i.fator)} ${est(i.item_id).unidade})` : ''}`),
+        h('div', { class: 'row', style: { marginTop: '.3rem' } }, h('span', { class: 'small' }, 'Entregar agora:'), inputs[k], h('span', { class: 'small' }, i.unidade || ''), selLotes[k]))))),
+    { wide: true, actions: [{ label: 'Cancelar', value: false }, { label: 'Confirmar entrega', cls: 'primary', value: true }] });
     if (!ok) return;
-    try { const st = await rpc('atender_requisicao', { p_id: r.id, p_qtds: inputs.map(i => Number(i.value || 0)) }); toast(st === 'entregue' ? 'Requisição atendida' : 'Atendida parcialmente', 'ok'); detalhe(el, r.id); } catch (e) { erro(e); }
+    try { const st = await rpc('atender_requisicao', { p_id: r.id, p_qtds: inputs.map(i => Number(i.value || 0)), p_lotes: selLotes.map(s => s?.value || null) }); toast(st === 'entregue' ? 'Requisição atendida' : 'Atendida parcialmente', 'ok'); detalhe(el, r.id); } catch (e) { erro(e); }
   };
   const devolver = async () => {
     const v = await formModal('Devolução de material', [
@@ -222,7 +194,7 @@ async function detalheMaterial(el, r, aprov, membros) {
       h('thead', {}, h('tr', {}, ['Material', 'Localização', 'Solicitada', 'Atendida', 'Pendente', 'Devolvida', 'Sucata', 'Saldo disponível', 'Status'].map((t, k) => h('th', { class: k > 1 && k < 8 ? 'num' : '' }, t)))),
       h('tbody', {}, r.itens.map(i => {
         const e = est(i.item_id), pend = Number(i.qtd) - Number(i.atendida || 0);
-        return h('tr', {}, h('td', {}, i.descricao), h('td', {}, e.local || '—'), h('td', { class: 'num' }, num(i.qtd)), h('td', { class: 'num' }, num(i.atendida || 0)),
+        return h('tr', {}, h('td', {}, i.descricao + (i.marca ? ` (${i.marca})` : '')), h('td', {}, e.local || '—'), h('td', { class: 'num' }, `${num(i.qtd)} ${i.unidade || ''}`), h('td', { class: 'num' }, num(i.atendida || 0)),
           h('td', { class: 'num' }, num(pend)), h('td', { class: 'num' }, num(i.devolvida || 0)), h('td', { class: 'num' }, num(i.sucata || 0)),
           h('td', { class: 'num' }, e.quantidade !== undefined ? `${num(e.quantidade)} ${e.unidade || ''}` : '—'),
           h('td', {}, pend <= 0 ? badge('atendido', 'ok') : Number(i.atendida || 0) > 0 ? badge('parcial', 'brand') : badge('pendente', 'warn')));

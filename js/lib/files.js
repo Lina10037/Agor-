@@ -51,6 +51,13 @@ export async function urlArquivoPorId(id) {
   return abrirArquivo(arq);
 }
 
+// Link temporário (para mostrar imagem na tela)
+export async function urlAssinadaPorId(id, segundos = 600) {
+  const arq = await q(sb.from('arquivos').select('path').eq('id', id).maybeSingle());
+  if (!arq) return null;
+  return (await q(sb.storage.from('arquivos').createSignedUrl(arq.path, segundos))).signedUrl;
+}
+
 // Sala do setor de quem está logado (ou a Sala Geral) — usada para anexos
 export async function minhaSalaId() {
   const salas = await q(sb.from('salas').select('id,tipo,setor').in('tipo', ['setor', 'geral']));

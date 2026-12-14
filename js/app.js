@@ -13,6 +13,7 @@ const VIEWS = {
   agenda: () => import('./views/agenda.js'),
   reunioes: () => import('./views/reunioes.js'),
   requisicoes: () => import('./views/requisicoes.js'),
+  fornecedores: () => import('./views/fornecedores.js'),
   almoxarifado: () => import('./views/almoxarifado.js'),
   eventos: () => import('./views/eventos.js'),
   esportes: () => import('./views/esportes.js'),
@@ -54,7 +55,7 @@ export const NAV = [
     ['reunioes', 'Reuniões e atas', 'doc'], ['pautas', 'Pautas e votações', 'check'], ['documentos', 'Documentos', 'file'], ['formularios', 'Formulários', 'task'],
     ['faltas', 'Faltas', 'bell'], ['socios', 'Cadastro e carteirinhas', 'users'], ['portaria', 'Portaria e acesso', 'pos', () => pode('portaria') || ehAdm()]] },
   { grp: 'Pedidos e serviços', when: membro, items: [
-    ['requisicoes', 'Material e compras', 'cart'], ['solicitacoes', 'Solicitações e reservas', 'inbox'], ['os', 'Ordens de serviço', 'gear']] },
+    ['requisicoes', 'Material e compras', 'cart'], ['fornecedores', 'Fornecedores', 'users'], ['solicitacoes', 'Solicitações e reservas', 'inbox'], ['os', 'Ordens de serviço', 'gear']] },
   { grp: 'Recursos', when: membro, items: [
     ['almoxarifado', 'Almoxarifado', 'box'], ['patrimonio', 'Patrimônio', 'shield'], ['eventos', 'Eventos', 'party'],
     ['esportes', 'Esportes', 'ball'], ['campanhas', 'Campanhas e doações', 'heart'], ['demandas', 'Demandas das turmas', 'inbox']] },

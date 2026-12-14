@@ -223,3 +223,12 @@ label.chk { display: flex; align-items: center; gap: .55rem; margin-bottom: .6re
 .leitor-res.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
 .leitor-res.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
 .leitor-res.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+
+/* v6: assinatura e compras */
+.assin-pad { width: 100%; max-width: 520px; aspect-ratio: 3 / 1; border: 1px dashed var(--line); border-radius: 10px; background: #fff; touch-action: none; display: block; }
+.assinaturas { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 1rem; }
+.assin { width: 190px; text-align: center; font-size: .85rem; }
+.assin img { height: 56px; max-width: 180px; object-fit: contain; background: #fff; border-radius: 6px; }
+.assin-txt { height: 56px; display: flex; align-items: flex-end; justify-content: center; font-family: cursive; font-size: 1.3rem; }
+.assin-linha { border-top: 1px solid var(--ink); margin: .2rem 0 .3rem; opacity: .6; }
+.linha-compra input, .linha-compra select { min-width: 0; }
