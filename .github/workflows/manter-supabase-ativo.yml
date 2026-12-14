@@ -22,5 +22,5 @@ jobs:
           if [ -z "$URL" ] || [ -z "$KEY" ]; then
             echo "Configure js/config.js ou os secrets SUPABASE_URL e SUPABASE_ANON_KEY."; exit 0
           fi
-          curl -sf -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{}'
+          curl -sf -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}'
           echo " — Supabase acordado."
