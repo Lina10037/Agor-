@@ -25,19 +25,73 @@ create table if not exists public.escolas (
   created_at timestamptz not null default now()
 );
 
+-- Equipe da empresa Avaplix (administradores, técnicos, suporte, financeiro)
 create table if not exists public.platform_admins (
   user_id uuid primary key,
   nome text,
   created_at timestamptz not null default now()
 );
+alter table public.platform_admins add column if not exists usuario text;
+alter table public.platform_admins add column if not exists funcao text not null default 'admin';
+alter table public.platform_admins add column if not exists permissoes text[] not null default '{escolas,acessar_escolas,suporte,cobranca,equipe}';
+alter table public.platform_admins add column if not exists ativo boolean not null default true;
+
+-- Planos que a Avaplix vende (espaço e quantidade de membros)
+create table if not exists public.planos (
+  id uuid primary key default gen_random_uuid(),
+  nome text not null,
+  cota_mb int not null,
+  max_membros int not null,
+  valor_mensal numeric(10,2) not null default 0,
+  ativo boolean not null default true,
+  created_at timestamptz not null default now()
+);
+insert into public.planos (nome, cota_mb, max_membros, valor_mensal)
+select * from (values ('Básico', 50, 30, 0::numeric), ('Plus', 150, 60, 29.90), ('Pro', 300, 150, 59.90)) v
+where not exists (select 1 from public.planos);
+
+alter table public.escolas add column if not exists responsavel_id uuid;
+alter table public.escolas add column if not exists plano_id uuid references public.planos on delete set null;
+alter table public.escolas add column if not exists max_membros int not null default 30;
+alter table public.escolas add column if not exists valor_mensal numeric(10,2) not null default 0;
+alter table public.escolas add column if not exists situacao_pagamento text not null default 'isento';
+alter table public.escolas add column if not exists observacoes text;
+alter table public.escolas drop constraint if exists escolas_codigo_reservado;
+alter table public.escolas add constraint escolas_codigo_reservado check (codigo not in ('empresa','avaplix','admin'));
+
+-- Técnico da Avaplix trabalhando dentro de uma escola
+create table if not exists public.acesso_tecnico (
+  user_id uuid primary key,
+  escola_id uuid not null references public.escolas on delete cascade,
+  motivo text,
+  inicio timestamptz not null default now()
+);
 
 -- ---------------------------------------------------------------------
 -- 2. FUNÇÕES DE SEGURANÇA (usadas nas regras RLS)
 -- ---------------------------------------------------------------------
+-- Faz parte da equipe Avaplix (qualquer função)
 create or replace function public.sou_superadm() returns boolean
 language plpgsql stable security definer set search_path = public as $$
 begin
-  return exists (select 1 from platform_admins where user_id = auth.uid());
+  return exists (select 1 from platform_admins where user_id = auth.uid() and ativo);
+end $$;
+
+-- Permissão da equipe Avaplix: escolas, acessar_escolas, suporte, cobranca, equipe
+create or replace function public.equipe_pode(p text) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+begin
+  return exists (select 1 from platform_admins where user_id = auth.uid() and ativo and p = any(permissoes));
+end $$;
+
+-- Escola em que o técnico está trabalhando agora (modo técnico)
+create or replace function public.escola_do_tecnico() returns uuid
+language plpgsql stable security definer set search_path = public as $$
+declare r uuid;
+begin
+  select t.escola_id into r from acesso_tecnico t join platform_admins p on p.user_id = t.user_id
+   where t.user_id = auth.uid() and p.ativo and 'acessar_escolas' = any(p.permissoes);
+  return r;
 end $$;
 
 create or replace function public.minha_escola() returns uuid
@@ -46,13 +100,15 @@ declare r uuid;
 begin
   select m.escola_id into r from membros m join escolas e on e.id = m.escola_id
    where m.id = auth.uid() and m.ativo and e.ativa;
-  return r;
+  return coalesce(r, escola_do_tecnico());
 end $$;
 
+-- Responsável/ADM da escola — ou técnico da Avaplix em modo técnico
 create or replace function public.sou_adm_escola() returns boolean
 language plpgsql stable security definer set search_path = public as $$
 begin
-  return exists (select 1 from membros where id = auth.uid() and ativo and papel = 'adm_escola');
+  return exists (select 1 from membros where id = auth.uid() and ativo and papel = 'adm_escola')
+      or escola_do_tecnico() is not null;
 end $$;
 
 create or replace function public.meu_setor() returns text
@@ -504,12 +560,52 @@ create table if not exists public.chamados (
   created_at timestamptz not null default now()
 );
 
+alter table public.chamados add column if not exists tipo text not null default 'duvida';
+alter table public.chamados add column if not exists prioridade text not null default 'normal';
+alter table public.chamados add column if not exists atribuido_a uuid;
+alter table public.chamados add column if not exists updated_at timestamptz not null default now();
+alter table public.chamados drop constraint if exists chamados_status_check;
+alter table public.chamados add constraint chamados_status_check check (status in ('aberto','em_atendimento','respondido','fechado'));
+
+create table if not exists public.chamado_mensagens (
+  id uuid primary key default gen_random_uuid(),
+  chamado_id uuid not null references public.chamados on delete cascade,
+  escola_id uuid not null,
+  autor uuid default auth.uid(),
+  da_equipe boolean not null default false,
+  texto text not null check (length(texto) between 1 and 4000),
+  created_at timestamptz not null default now()
+);
+
+-- Cobranças da Avaplix para as escolas (registro; o pagamento é feito fora do sistema)
+create table if not exists public.cobrancas (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null references public.escolas on delete cascade,
+  descricao text not null,
+  valor numeric(10,2) not null check (valor >= 0),
+  vencimento date not null,
+  status text not null default 'aberta' check (status in ('aberta','paga','cancelada')),
+  pago_em date,
+  criado_por uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+
 create table if not exists public.log_acoes (
   id bigserial primary key,
   escola_id uuid,
   tabela text, operacao text, registro_id text,
   por uuid, em timestamptz not null default now()
 );
+
+-- Equipe antiga: preenche o usuário e o nome
+update public.platform_admins p set usuario = split_part(u.email, '@', 1),
+  nome = case when p.nome is null or p.nome = 'Empresa Agorê' then 'Administrador Avaplix' else p.nome end
+from auth.users u where u.id = p.user_id and p.usuario is null;
+
+-- Escolas antigas: o primeiro ADM vira o responsável oficial
+update public.escolas e set responsavel_id = (
+  select m.id from public.membros m where m.escola_id = e.id and m.papel = 'adm_escola' order by m.created_at limit 1)
+where e.responsavel_id is null;
 
 -- ---------------------------------------------------------------------
 -- 9. SEMENTE: cargos e salas padrão de cada escola nova
@@ -562,15 +658,37 @@ create trigger escolas_semear after insert on public.escolas
 create or replace function public.proteger_escola() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  if not sou_superadm() and (new.codigo is distinct from old.codigo
-     or new.cota_mb is distinct from old.cota_mb or new.ativa is distinct from old.ativa) then
-    raise exception 'Só a empresa Agorê pode alterar código, cota ou status da escola';
+  if not (equipe_pode('escolas') or equipe_pode('cobranca')) and (new.codigo is distinct from old.codigo
+     or new.cota_mb is distinct from old.cota_mb or new.ativa is distinct from old.ativa
+     or new.max_membros is distinct from old.max_membros or new.plano_id is distinct from old.plano_id
+     or new.valor_mensal is distinct from old.valor_mensal or new.situacao_pagamento is distinct from old.situacao_pagamento
+     or new.responsavel_id is distinct from old.responsavel_id or new.responsavel is distinct from old.responsavel
+     or new.observacoes is distinct from old.observacoes) then
+    raise exception 'Só a Avaplix pode alterar plano, limites, cobrança, responsável ou status da escola';
   end if;
   return new;
 end $$;
 drop trigger if exists escolas_proteger on public.escolas;
 create trigger escolas_proteger before update on public.escolas
   for each row execute function public.proteger_escola();
+
+-- Só a Avaplix define quem é responsável (ADM) da escola
+create or replace function public.proteger_membro() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if sou_superadm() then return new; end if;
+  if new.papel is distinct from old.papel then
+    raise exception 'Só a Avaplix pode definir o responsável da escola';
+  end if;
+  if old.id = (select responsavel_id from escolas where id = old.escola_id) and new.ativo is distinct from old.ativo then
+    raise exception 'O responsável da escola só pode ser trocado pela Avaplix';
+  end if;
+  if new.escola_id is distinct from old.escola_id then raise exception 'Operação não permitida'; end if;
+  return new;
+end $$;
+drop trigger if exists membros_proteger on public.membros;
+create trigger membros_proteger before update on public.membros
+  for each row execute function public.proteger_membro();
 
 -- ---------------------------------------------------------------------
 -- 10. GATILHOS DE REGRA DE NEGÓCIO
@@ -679,12 +797,20 @@ revoke execute on function public._criar_usuario_auth(text, text) from public, a
 create or replace function public.criar_membro(p_escola uuid, p_nome text, p_usuario text, p_senha text,
   p_cargo uuid default null, p_papel text default 'membro', p_gestao uuid default null, p_turma text default null)
 returns uuid language plpgsql security definer set search_path = public as $$
-declare cod text; usr text := lower(trim(p_usuario)); uid uuid;
+declare cod text; usr text := lower(trim(p_usuario)); uid uuid; lim int; qtd int;
 begin
-  if not (sou_superadm() or (sou_adm_escola() and p_escola = minha_escola())) then
+  if not (equipe_pode('escolas') or (sou_adm_escola() and p_escola = minha_escola())) then
     raise exception 'Sem permissão para criar membros nesta escola';
   end if;
   if p_papel not in ('membro','adm_escola') then raise exception 'Papel inválido'; end if;
+  if p_papel = 'adm_escola' and not sou_superadm() then
+    raise exception 'Só a Avaplix cria o responsável da escola';
+  end if;
+  select max_membros into lim from escolas where id = p_escola;
+  select count(*) into qtd from membros where escola_id = p_escola and ativo;
+  if qtd >= lim then
+    raise exception 'Limite de % membros do plano atingido. Peça um plano maior à Avaplix pelo Suporte.', lim;
+  end if;
   if usr !~ '^[a-z0-9._-]{3,40}$' then
     raise exception 'Usuário inválido: use 3 a 40 letras minúsculas, números, ponto ou traço';
   end if;
@@ -698,6 +824,10 @@ begin
   values (uid, p_escola, trim(p_nome), usr, p_cargo, p_papel,
           coalesce(p_gestao, (select id from gestoes where escola_id = p_escola and ativa order by created_at desc limit 1)),
           p_turma);
+  if p_papel = 'adm_escola' then
+    update escolas set responsavel_id = coalesce(responsavel_id, uid),
+           responsavel = coalesce(responsavel, trim(p_nome)) where id = p_escola;
+  end if;
   return uid;
 end $$;
 
@@ -707,9 +837,85 @@ language plpgsql security definer set search_path = public as $$
 declare uid uuid;
 begin
   uid := _criar_usuario_auth(lower(trim(p_usuario)) || '@agore.local', p_senha);
-  insert into platform_admins (user_id, nome) values (uid, 'Empresa Agorê');
+  insert into platform_admins (user_id, nome, usuario, funcao) values (uid, 'Administrador Avaplix', lower(trim(p_usuario)), 'admin');
   return uid;
 end $$;
+
+-- Avaplix cadastra alguém da equipe (técnico, suporte, financeiro…)
+create or replace function public.criar_membro_equipe(p_nome text, p_usuario text, p_senha text, p_funcao text, p_permissoes text[])
+returns uuid language plpgsql security definer set search_path = public as $$
+declare usr text := lower(trim(p_usuario)); uid uuid;
+begin
+  if not equipe_pode('equipe') then raise exception 'Só quem gerencia a equipe Avaplix pode fazer isso'; end if;
+  if usr !~ '^[a-z0-9._-]{3,40}$' then raise exception 'Usuário inválido: use 3 a 40 letras minúsculas, números, ponto ou traço'; end if;
+  uid := _criar_usuario_auth(usr || '@agore.local', p_senha);
+  insert into platform_admins (user_id, nome, usuario, funcao, permissoes)
+  values (uid, trim(p_nome), usr, p_funcao, coalesce(p_permissoes, '{}'));
+  return uid;
+end $$;
+
+-- Técnico entra/sai de uma escola (fica registrado no histórico da escola)
+create or replace function public.entrar_como_tecnico(p_escola uuid, p_motivo text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not equipe_pode('acessar_escolas') then raise exception 'Você não tem permissão de acesso técnico'; end if;
+  if coalesce(trim(p_motivo),'') = '' then raise exception 'Informe o motivo do acesso'; end if;
+  insert into acesso_tecnico (user_id, escola_id, motivo) values (auth.uid(), p_escola, p_motivo)
+  on conflict (user_id) do update set escola_id = excluded.escola_id, motivo = excluded.motivo, inicio = now();
+  insert into log_acoes (escola_id, tabela, operacao, registro_id, por)
+  values (p_escola, 'acesso_tecnico', 'ENTROU', left(p_motivo, 200), auth.uid());
+end $$;
+
+create or replace function public.sair_modo_tecnico() returns void
+language plpgsql security definer set search_path = public as $$
+declare esc uuid;
+begin
+  delete from acesso_tecnico where user_id = auth.uid() returning escola_id into esc;
+  if esc is not null then
+    insert into log_acoes (escola_id, tabela, operacao, registro_id, por) values (esc, 'acesso_tecnico', 'SAIU', null, auth.uid());
+  end if;
+end $$;
+
+-- Avaplix troca o responsável da escola
+create or replace function public.trocar_responsavel(p_escola uuid, p_novo uuid, p_desativar_antigo boolean default false)
+returns void language plpgsql security definer set search_path = public as $$
+declare antigo uuid; nome_novo text;
+begin
+  if not equipe_pode('escolas') then raise exception 'Sem permissão'; end if;
+  select nome into nome_novo from membros where id = p_novo and escola_id = p_escola;
+  if nome_novo is null then raise exception 'O novo responsável precisa ser membro desta escola'; end if;
+  select responsavel_id into antigo from escolas where id = p_escola;
+  update membros set papel = 'adm_escola', ativo = true where id = p_novo;
+  if antigo is not null and antigo <> p_novo then
+    update membros set papel = 'membro', ativo = case when p_desativar_antigo then false else ativo end where id = antigo;
+  end if;
+  update escolas set responsavel_id = p_novo, responsavel = nome_novo where id = p_escola;
+  insert into log_acoes (escola_id, tabela, operacao, registro_id, por) values (p_escola, 'escolas', 'TROCA_RESPONSAVEL', p_novo::text, auth.uid());
+end $$;
+
+-- Aplica um plano à escola (cota, membros e valor)
+create or replace function public.aplicar_plano(p_escola uuid, p_plano uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare pl planos;
+begin
+  if not (equipe_pode('cobranca') or equipe_pode('escolas')) then raise exception 'Sem permissão'; end if;
+  select * into pl from planos where id = p_plano;
+  if pl.id is null then raise exception 'Plano não encontrado'; end if;
+  update escolas set plano_id = pl.id, cota_mb = pl.cota_mb, max_membros = pl.max_membros, valor_mensal = pl.valor_mensal
+   where id = p_escola;
+end $$;
+
+-- Nova mensagem num chamado atualiza a situação dele
+create or replace function public.mensagem_chamado() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update chamados set status = case when new.da_equipe then 'respondido' else 'aberto' end, updated_at = now()
+   where id = new.chamado_id and status <> 'fechado' or (id = new.chamado_id and not new.da_equipe);
+  return new;
+end $$;
+drop trigger if exists chamado_mensagens_status on public.chamado_mensagens;
+create trigger chamado_mensagens_status after insert on public.chamado_mensagens
+  for each row execute function public.mensagem_chamado();
 
 -- ADM da escola (ou Super ADM) define senha provisória de um membro
 create or replace function public.redefinir_senha(p_uid uuid, p_senha text)
@@ -717,9 +923,13 @@ returns void language plpgsql security definer set search_path = public, extensi
 declare esc uuid;
 begin
   if length(p_senha) < 6 then raise exception 'A senha precisa ter pelo menos 6 caracteres'; end if;
-  select escola_id into esc from membros where id = p_uid;
-  if not (sou_superadm() or (sou_adm_escola() and esc = minha_escola())) then
-    raise exception 'Sem permissão';
+  if exists (select 1 from platform_admins where user_id = p_uid) then
+    if not equipe_pode('equipe') then raise exception 'Sem permissão'; end if;
+  else
+    select escola_id into esc from membros where id = p_uid;
+    if esc is null or not (equipe_pode('escolas') or (sou_adm_escola() and esc = minha_escola())) then
+      raise exception 'Sem permissão';
+    end if;
   end if;
   update auth.users set encrypted_password = extensions.crypt(p_senha, extensions.gen_salt('bf')),
          updated_at = now() where id = p_uid;
@@ -938,7 +1148,10 @@ declare esc uuid := minha_escola();
 begin
   return json_build_object(
     'bytes', (select coalesce(sum(tamanho),0) from arquivos where escola_id = esc),
-    'cota_mb', (select cota_mb from escolas where id = esc));
+    'cota_mb', (select cota_mb from escolas where id = esc),
+    'max_membros', (select max_membros from escolas where id = esc),
+    'membros', (select count(*) from membros where escola_id = esc and ativo),
+    'plano', (select p.nome from escolas e join planos p on p.id = e.plano_id where e.id = esc));
 end $$;
 
 -- Painel da empresa (Super ADM)
@@ -950,11 +1163,14 @@ begin
     'db_bytes', pg_database_size(current_database()),
     'arquivos_bytes', (select coalesce(sum(tamanho),0) from arquivos),
     'escolas', (select coalesce(json_agg(x order by x.nome), '[]'::json) from (
-       select e.id, e.nome, e.codigo, e.cidade, e.ativa, e.cota_mb,
+       select e.id, e.nome, e.codigo, e.cidade, e.ativa, e.cota_mb, e.max_membros, e.valor_mensal, e.situacao_pagamento,
+              e.responsavel, e.responsavel_id, e.telefone, e.plano_id, e.observacoes,
+              (select p.nome from planos p where p.id = e.plano_id) as plano,
               (select count(*) from membros m where m.escola_id = e.id and m.ativo) as membros,
               (select coalesce(sum(tamanho),0) from arquivos a where a.escola_id = e.id) as bytes,
               (select count(*) from mensagens g where g.escola_id = e.id) as mensagens,
-              (select count(*) from chamados c where c.escola_id = e.id and c.status = 'aberto') as chamados
+              (select count(*) from chamados c where c.escola_id = e.id and c.status in ('aberto','em_atendimento')) as chamados,
+              (select count(*) from cobrancas b where b.escola_id = e.id and b.status = 'aberta' and b.vencimento < current_date) as cobrancas_atrasadas
          from escolas e) x));
 end $$;
 
@@ -963,7 +1179,7 @@ create or replace function public.limpar_mensagens_antigas(p_dias int default 36
 language plpgsql security definer set search_path = public as $$
 declare n int;
 begin
-  if not sou_superadm() then raise exception 'Sem permissão'; end if;
+  if not equipe_pode('escolas') then raise exception 'Sem permissão'; end if;
   delete from mensagens where created_at < now() - make_interval(days => p_dias);
   get diagnostics n = row_count;
   delete from log_acoes where em < now() - make_interval(days => p_dias);
@@ -980,7 +1196,8 @@ do $$ declare t text; begin
   foreach t in array array['escolas','platform_admins','gestoes','cargos','membros','salas','sala_membros','mensagens',
     'arquivos','transferencias_arquivo','tarefas','registros','reunioes','atas','avisos','demandas','lancamentos',
     'produtos_pdv','fechamentos_pdv','vendas_pdv','campanhas','doacoes','pix_config','itens','movimentos','emprestimos',
-    'requisicoes','aprovacoes','torneios','times','partidas','eventos','chamados','log_acoes'] loop
+    'requisicoes','aprovacoes','torneios','times','partidas','eventos','chamados','log_acoes',
+    'planos','acesso_tecnico','chamado_mensagens','cobrancas'] loop
     execute format('alter table public.%I enable row level security', t);
     -- remove políticas antigas para recriar
     execute (select coalesce(string_agg(format('drop policy if exists %I on public.%I;', policyname, t), ' '), 'select 1')
@@ -1021,14 +1238,20 @@ create policy atualizar on public.demandas for update using (escola_id = minha_e
 
 -- escolas
 create policy ler on public.escolas for select using (sou_superadm() or id = minha_escola());
-create policy superadm on public.escolas for all using (sou_superadm()) with check (sou_superadm());
+create policy avaplix on public.escolas for all using (equipe_pode('escolas') or equipe_pode('cobranca')) with check (equipe_pode('escolas') or equipe_pode('cobranca'));
 create policy adm_atualiza on public.escolas for update using (sou_adm_escola() and id = minha_escola()) with check (id = minha_escola());
 
-create policy ler on public.platform_admins for select using (user_id = auth.uid());
+create policy ler on public.platform_admins for select using (user_id = auth.uid() or sou_superadm());
+create policy gerir on public.platform_admins for update using (equipe_pode('equipe')) with check (equipe_pode('equipe'));
+create policy ler on public.planos for select using (true);
+create policy gerir on public.planos for all using (equipe_pode('cobranca')) with check (equipe_pode('cobranca'));
+create policy ler on public.acesso_tecnico for select using (user_id = auth.uid() or sou_superadm());
+create policy ler on public.cobrancas for select using (escola_id = minha_escola() or equipe_pode('cobranca') or equipe_pode('escolas'));
+create policy gerir on public.cobrancas for all using (equipe_pode('cobranca')) with check (equipe_pode('cobranca'));
 
 -- membros (criação só pela função criar_membro)
 create policy ler on public.membros for select using (escola_id = minha_escola() or sou_superadm());
-create policy adm_atualiza on public.membros for update using ((sou_adm_escola() and escola_id = minha_escola()) or sou_superadm()) with check ((sou_adm_escola() and escola_id = minha_escola()) or sou_superadm());
+create policy adm_atualiza on public.membros for update using ((sou_adm_escola() and escola_id = minha_escola()) or equipe_pode('escolas')) with check ((sou_adm_escola() and escola_id = minha_escola()) or equipe_pode('escolas'));
 
 -- salas
 create policy ler on public.salas for select using (posso_ver_sala(id));
@@ -1052,9 +1275,13 @@ create policy sala on public.tarefas for all using (posso_ver_sala(sala_id)) wit
 create policy sala on public.registros for all using (posso_ver_sala(sala_id)) with check (posso_ver_sala(sala_id) and escola_id = minha_escola());
 
 -- suporte e auditoria
-create policy ler on public.chamados for select using (escola_id = minha_escola() or sou_superadm());
+create policy ler on public.chamados for select using (escola_id = minha_escola() or equipe_pode('suporte'));
 create policy abrir on public.chamados for insert with check (escola_id = minha_escola() and autor = auth.uid());
-create policy responder on public.chamados for update using (sou_superadm()) with check (sou_superadm());
+create policy responder on public.chamados for update using (equipe_pode('suporte')) with check (equipe_pode('suporte'));
+create policy ler on public.chamado_mensagens for select using (escola_id = minha_escola() or equipe_pode('suporte'));
+create policy escola_escreve on public.chamado_mensagens for insert with check (escola_id = minha_escola() and not da_equipe and autor = auth.uid()
+  and exists (select 1 from chamados c where c.id = chamado_id and c.escola_id = minha_escola()));
+create policy equipe_escreve on public.chamado_mensagens for insert with check (equipe_pode('suporte') and da_equipe and autor = auth.uid());
 create policy ler on public.log_acoes for select using ((escola_id = minha_escola() and sou_adm_escola()) or sou_superadm());
 
 -- ---------------------------------------------------------------------

@@ -22,8 +22,8 @@ Funciona no navegador (celular e computador) e como **APK Android**. O banco é 
 | **Reuniões e atas** | Convocação (com aviso automático), atas com lista de presença, aprovação pelo Secretário-Geral, travamento e versões, impressão. |
 | **Esportes** | Campeonatos por pontos corridos ou mata-mata, geração automática de jogos, placar ao vivo e classificação. |
 | **Eventos, Avisos, Agenda, Demandas** | Planejamento com checklist e orçamento, mural interno, agenda unificada e demandas trazidas pelas turmas. |
-| **ADM da escola** | Cria logins, define cargos e permissões, cria diretorias novas, gestões (mandatos) e vê o registro de ações. |
-| **Empresa Agorê (Super ADM)** | Cadastra escolas, cria o primeiro ADM, controla cotas, acompanha o uso do Supabase e responde chamados de suporte. |
+| **Responsável da escola** | Cadastra os membros, define cargos e permissões, cria diretorias novas, gestões (mandatos), vê o registro de ações, as cobranças e pede mais espaço. |
+| **Avaplix (empresa)** | Só ela cria escolas e define/troca o responsável de cada uma. Controla planos, cota de arquivos, limite de membros e cobranças; acessa qualquer escola **como técnico** (com motivo registrado no histórico da escola) para cadastrar membros e dar acessos; atende os tickets de suporte; cadastra a própria equipe (administradores, técnicos, atendimento, financeiro). |
 
 ### Quem pode o quê (padrão — o ADM pode mudar)
 
@@ -50,12 +50,13 @@ Funciona no navegador (celular e computador) e como **APK Android**. O banco é 
 2. Abra **SQL Editor → New query**, cole todo o arquivo [`supabase/schema.sql`](supabase/schema.sql) e toque em **Run**. (Pode rodar de novo sempre que o arquivo for atualizado; os dados não se perdem.)
 3. (Recomendado) Em **Authentication → Sign In / Providers**, desligue **"Allow new users to sign up"**. O Agorê cria as contas pelo próprio banco, então ninguém de fora consegue se cadastrar.
 
-### 2. Criar o Super ADM (a empresa)
+### 2. Criar o acesso da Avaplix
 No **SQL Editor**, rode (troque a senha):
 ```sql
 select criar_superadm('admin', 'SuaSenhaForte123');
 ```
-Para entrar como empresa no app: **Código da escola** = `empresa`, **Usuário** = `admin`.
+Para entrar como Avaplix no app: **Código da escola** = `avaplix`, **Usuário** = `admin`.
+Os técnicos e o restante da equipe são cadastrados depois pelo próprio app, em **Equipe e técnicos**.
 Essa função só funciona pelo SQL Editor; pelo app ninguém consegue usá-la.
 
 ### 3. Ligar o app ao Supabase
@@ -70,8 +71,8 @@ Para usar domínio próprio depois: **Settings → Pages → Custom domain**.
 **Actions → Gerar APK Android → Run workflow**. Quando terminar, baixe o arquivo **Agore-APK** no fim da página da execução e instale no celular.
 
 ### 6. Primeira escola
-1. Entre como empresa e toque em **Nova escola**: informe nome, código (ex.: `ee-joao-silva`) e o usuário do ADM. O sistema mostra a senha provisória para entregar.
-2. O ADM entra com o código da escola, troca a senha e cadastra os membros em **Membros e cargos**. Cada membro recebe usuário + senha provisória.
+1. Entre como Avaplix e toque em **Nova escola**: informe nome, código (ex.: `ee-joao-silva`), plano e o usuário do responsável. O sistema mostra a senha provisória para entregar.
+2. O responsável entra com o código da escola, troca a senha e cadastra os membros em **Membros e cargos**. Cada membro recebe usuário + senha provisória.
 
 ---
 

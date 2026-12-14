@@ -1,22 +1,63 @@
 import { h, clear, dt, empty, erro, toast, formModal, btn, badge } from '../lib/ui.js';
 import { sb, q } from '../lib/supa.js';
+import { S } from '../lib/state.js';
 
-export default async function render(el) {
-  const lista = await q(sb.from('chamados').select('*').order('created_at', { ascending: false }).limit(100));
-  const novo = async () => {
-    const v = await formModal('Falar com o suporte Agorê', [
-      { name: 'assunto', label: 'Assunto', required: true, placeholder: 'ex.: Como fecho o caixa do PDV?' },
-      { name: 'texto', label: 'Descreva o que aconteceu', type: 'textarea', required: true },
-    ], {}, { okLabel: 'Enviar' });
+export const TIPOS = { duvida: 'Dúvida', problema: 'Problema / erro', plano: 'Mais espaço ou membros (plano)', financeiro: 'Cobrança', outro: 'Outro' };
+export const STATUS = { aberto: ['Aguardando Avaplix', 'warn'], em_atendimento: ['Em atendimento', 'brand'], respondido: ['Respondido', 'ok'], fechado: ['Fechado', ''] };
+
+// Conversa de um ticket (usada pela escola e pela Avaplix)
+export async function conversa(el, ch, { equipe = false, aoMudar } = {}) {
+  const msgs = await q(sb.from('chamado_mensagens').select('*').eq('chamado_id', ch.id).order('created_at'));
+  const input = h('textarea', { placeholder: equipe ? 'Resposta para a escola…' : 'Escreva para a Avaplix…', style: { minHeight: '80px' } });
+  const bolha = (texto, daEquipe, quando) => h('div', { class: 'msg' + (daEquipe === equipe ? ' me' : '') },
+    h('div', { class: 'a' }, daEquipe ? 'Avaplix' : 'Escola'), h('div', { style: { whiteSpace: 'pre-wrap' } }, texto), h('div', { class: 'w' }, dt(quando, true)));
+  clear(el,
+    h('div', { class: 'thread' },
+      bolha(ch.texto, false, ch.created_at),
+      ch.resposta ? bolha(ch.resposta, true, ch.updated_at || ch.created_at) : null,
+      msgs.map(m => bolha(m.texto, m.da_equipe, m.created_at))),
+    ch.status === 'fechado' && !equipe ? h('p', { class: 'small muted' }, 'Este ticket foi fechado. Escreva abaixo para reabrir.') : null,
+    h('div', { style: { marginTop: '.8rem' } }, input),
+    h('div', { class: 'row', style: { marginTop: '.5rem', justifyContent: 'flex-end' } }, btn('Enviar', async () => {
+      const texto = input.value.trim(); if (!texto) return;
+      try {
+        await q(sb.from('chamado_mensagens').insert({ chamado_id: ch.id, escola_id: ch.escola_id, texto, da_equipe: equipe }));
+        toast('Mensagem enviada', 'ok');
+        const atual = await q(sb.from('chamados').select('*').eq('id', ch.id).single());
+        Object.assign(ch, atual);
+        conversa(el, ch, { equipe, aoMudar }); aoMudar?.();
+      } catch (e) { erro(e); }
+    }, 'primary', 'send')));
+}
+
+export default async function render(el, args) {
+  if (args?.[0]) return detalhe(el, args[0]);
+  const lista = await q(sb.from('chamados').select('*').order('updated_at', { ascending: false }).limit(100));
+  const novo = async (tipo = 'duvida') => {
+    const v = await formModal('Abrir ticket com a Avaplix', [
+      { name: 'tipo', label: 'Assunto', type: 'select', required: true, options: Object.entries(TIPOS).map(([value, label]) => ({ value, label })) },
+      { name: 'assunto', label: 'Título', required: true, placeholder: 'ex.: Como fecho o caixa do PDV?' },
+      { name: 'texto', label: 'Descreva o que precisa', type: 'textarea', required: true },
+    ], { tipo }, { okLabel: 'Enviar' });
     if (!v) return;
-    try { await q(sb.from('chamados').insert(v)); toast('Chamado enviado. A equipe Agorê responde por aqui.', 'ok'); render(el); } catch (e) { erro(e); }
+    try { const c = await q(sb.from('chamados').insert(v).select().single()); toast('Ticket enviado. A Avaplix responde por aqui.', 'ok'); location.hash = '#/suporte/' + c.id; }
+    catch (e) { erro(e); }
   };
   clear(el,
-    h('div', { class: 'head' }, h('h1', {}, 'Suporte'), btn('Abrir chamado', novo, 'primary', 'plus')),
-    h('p', { class: 'small muted' }, 'Dúvidas, problemas ou pedidos (como aumentar a cota de arquivos) vão direto para a empresa Agorê.'),
-    lista.length ? h('div', { class: 'stack' }, lista.map(c => h('div', { class: 'card' },
-      h('div', { class: 'row between' }, h('h2', { style: { margin: 0 } }, c.assunto), badge(c.status, c.status === 'aberto' ? 'warn' : 'ok')),
-      h('p', { style: { whiteSpace: 'pre-wrap' } }, c.texto), h('div', { class: 'small muted' }, dt(c.created_at, true)),
-      c.resposta ? h('div', { class: 'card', style: { marginTop: '.6rem', background: 'var(--bg)' } }, h('b', {}, 'Resposta do suporte: '), h('span', { style: { whiteSpace: 'pre-wrap' } }, c.resposta)) : null)))
-      : empty('Nenhum chamado aberto.', 'help'));
+    h('div', { class: 'head' }, h('h1', {}, 'Suporte Avaplix'), btn('Abrir ticket', () => novo(), 'primary', 'plus')),
+    h('p', { class: 'small muted' }, 'Dúvidas, problemas ou pedidos de mais espaço vão direto para a equipe Avaplix.'),
+    lista.length ? h('div', { class: 'card' }, h('ul', { class: 'list' }, lista.map(c => h('li', { class: 'click', onclick: () => { location.hash = '#/suporte/' + c.id; } },
+      h('div', { class: 'grow' }, h('div', { class: 't' }, c.assunto), h('div', { class: 's' }, `${TIPOS[c.tipo] || c.tipo} · ${dt(c.updated_at || c.created_at, true)}`)),
+      badge(...STATUS[c.status]))))) : empty('Nenhum ticket aberto.', 'help'));
+}
+
+async function detalhe(el, id) {
+  const ch = await q(sb.from('chamados').select('*').eq('id', id).maybeSingle());
+  if (!ch) return clear(el, empty('Ticket não encontrado.'));
+  const corpo = h('div');
+  clear(el, h('a', { href: '#/suporte', class: 'small' }, '‹ Suporte'),
+    h('div', { class: 'head' }, h('div', {}, h('h1', {}, ch.assunto), h('div', { class: 'small muted' }, `${TIPOS[ch.tipo] || ''} · aberto em ${dt(ch.created_at, true)}${S.tecnico ? ' · (você está como técnico)' : ''}`)),
+      badge(...STATUS[ch.status])),
+    h('div', { class: 'card' }, corpo));
+  await conversa(corpo, ch);
 }

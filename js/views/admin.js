@@ -39,8 +39,8 @@ async function membros(el) {
       { name: 'cargo', label: 'Cargo', type: 'select', options: optCargos },
       { name: 'turma', label: 'Turma', placeholder: 'ex.: 2º A' },
       { name: 'gestao', label: 'Gestão', type: 'select', options: gestoesL.filter(g => g.ativa).map(g => ({ value: g.id, label: g.nome })), value: gestaoAtiva?.id },
-      { name: 'adm', label: 'Também é ADM da escola (direção/coordenação)', type: 'checkbox' },
-    ], {}, { okLabel: 'Criar acesso' });
+      S.equipe ? { name: 'adm', label: 'Responsável da escola (só a Avaplix define)', type: 'checkbox' } : null,
+    ].filter(Boolean), {}, { okLabel: 'Criar acesso' });
     if (!v) return;
     const senha = senhaProvisoria();
     try {
@@ -58,14 +58,14 @@ async function membros(el) {
       { name: 'cargo_id', label: 'Cargo', type: 'select', options: optCargos },
       { name: 'turma', label: 'Turma' },
       { name: 'gestao_id', label: 'Gestão', type: 'select', options: gestoesL.map(g => ({ value: g.id, label: g.nome + (g.ativa ? '' : ' (encerrada)') })) },
-      { name: 'adm', label: 'ADM da escola', type: 'checkbox', value: m.papel === 'adm_escola' },
-      { name: 'ativo', label: 'Acesso ativo', type: 'checkbox' },
+      S.equipe ? { name: 'adm', label: 'Responsável/ADM da escola', type: 'checkbox', value: m.papel === 'adm_escola' } : null,
+      m.id === S.escola.responsavel_id && !S.equipe ? null : { name: 'ativo', label: 'Acesso ativo', type: 'checkbox' },
       { name: 'ausente', label: 'Marcado como ausente (o substituto assume)', type: 'checkbox' },
-    ], m);
+    ].filter(Boolean), m);
     if (!v) return;
-    if (m.id === S.user.id && (!v.ativo || !v.adm)) return toast('Você não pode tirar o próprio acesso de ADM.', 'bad');
+    if (m.id === S.user.id && v.ativo === false) return toast('Você não pode tirar o próprio acesso.', 'bad');
     const { adm, ...dados } = v;
-    dados.papel = adm ? 'adm_escola' : 'membro';
+    if (S.equipe) dados.papel = adm ? 'adm_escola' : 'membro';
     try { await q(sb.from('membros').update(dados).eq('id', m.id)); await membrosDaEscola(true); toast('Salvo', 'ok'); membros(el); } catch (e) { erro(e); }
   };
   const resetar = async m => {
@@ -79,7 +79,8 @@ async function membros(el) {
       h('span', { class: 'small muted' }, `${lista.filter(m => m.ativo).length} ativos · código da escola: `, h('b', {}, S.escola.codigo))),
     h('div', { class: 'card' }, table([
       { label: 'Nome', render: m => h('div', {}, h('div', { style: { fontWeight: 600 } }, m.nome), h('div', { class: 'small muted' }, '@' + m.usuario + (m.turma ? ' · ' + m.turma : ''))) },
-      { label: 'Cargo', render: m => h('div', {}, cargoNome(m.cargo_id) || '—', m.papel === 'adm_escola' ? h('div', {}, badge('ADM da escola', 'brand')) : null) },
+      { label: 'Cargo', render: m => h('div', {}, cargoNome(m.cargo_id) || '—',
+        m.id === S.escola.responsavel_id ? h('div', {}, badge('Responsável da escola', 'brand')) : m.papel === 'adm_escola' ? h('div', {}, badge('ADM', 'brand')) : null) },
       { label: 'Situação', render: m => !m.ativo ? badge('inativo') : m.ausente ? badge('ausente', 'warn') : m.trocar_senha ? badge('1º acesso pendente', 'warn') : badge('ativo', 'ok') },
       { label: '', render: m => h('div', { class: 'row' },
         h('button', { class: 'btn sm', onclick: e => { e.stopPropagation(); resetar(m); }, title: 'Nova senha' }, 'Senha'),

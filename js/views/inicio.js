@@ -50,7 +50,7 @@ export default async function (el) {
   clear(el,
     h('div', { class: 'head' }, h('div', {},
       h('h1', {}, `Olá, ${S.membro.nome.split(' ')[0]}!`),
-      h('div', { class: 'muted' }, `${S.cargo?.nome || (S.adm ? 'ADM da escola' : 'Membro')} · ${S.escola.nome}`))),
+      h('div', { class: 'muted' }, `${S.tecnico ? 'Técnico Avaplix (modo técnico)' : S.cargo?.nome || (S.adm ? 'Responsável da escola' : 'Membro')} · ${S.escola.nome}`))),
     h('div', { class: 'grid stats' },
       stat(money(saldo), 'Saldo do caixa', '#/caixa'),
       stat(pend.length, 'Aguardando sua ação', '#/requisicoes'),

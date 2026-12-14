@@ -1,7 +1,7 @@
 // Agorê — aplicativo principal: inicialização, login, layout e rotas.
 import { h, clear, icon, toast, erro, spinner } from './lib/ui.js';
 import { sb, initSupabase, getConfig, saveConfig, q, rpc, emailInterno } from './lib/supa.js';
-import { S, pode, ehAdm, carregarSessao } from './lib/state.js';
+import { S, pode, ehAdm, eqPode, carregarSessao } from './lib/state.js';
 
 const root = document.getElementById('app');
 
@@ -24,6 +24,8 @@ const VIEWS = {
   admin: () => import('./views/admin.js'),
   config: () => import('./views/config.js'),
   empresa: () => import('./views/empresa.js'),
+  atendimento: () => import('./views/atendimento.js'),
+  equipe: () => import('./views/equipe.js'),
   suporte: () => import('./views/suporte.js'),
   perfil: () => import('./views/perfil.js'),
   menu: () => import('./views/menu.js'),
@@ -40,8 +42,11 @@ export const NAV = [
     ['esportes', 'Esportes', 'ball'], ['campanhas', 'Campanhas e doações', 'heart'], ['demandas', 'Demandas das turmas', 'inbox']] },
   { grp: 'Financeiro', when: membro, items: [
     ['caixa', 'Caixa e balancete', 'money'], ['pdv', 'PDV (vendas)', 'pos', () => pode('pdv')], ['pix', 'Chave Pix', 'pix']] },
-  { grp: 'Escola', when: () => ehAdm(), items: [['admin', 'Membros e cargos', 'users'], ['config', 'Configurações', 'gear']] },
-  { grp: 'Empresa Agorê', when: () => S.superadm, items: [['empresa', 'Escolas e suporte', 'school']] },
+  { grp: 'Escola', when: () => ehAdm(), items: [['admin', 'Membros e cargos', 'users'], ['config', 'Plano e configurações', 'gear']] },
+  { grp: 'Avaplix', when: () => !!S.equipe && !S.tecnico, items: [
+    ['empresa', 'Escolas e planos', 'school', () => eqPode('escolas') || eqPode('cobranca') || eqPode('acessar_escolas')],
+    ['atendimento', 'Atendimento (tickets)', 'help', () => eqPode('suporte')],
+    ['equipe', 'Equipe e técnicos', 'shield', () => eqPode('equipe')]] },
   { grp: 'Conta', when: sempre, items: [['suporte', 'Suporte', 'help', membro], ['perfil', 'Meu perfil', 'user']] },
 ];
 export function itensVisiveis() {
@@ -53,9 +58,15 @@ let shellEls = null;
 
 function rotaAtual() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  return { nome: parts[0] || (S.membro ? 'inicio' : 'empresa'), args: parts.slice(1) };
+  return { nome: parts[0] || rotaInicial(), args: parts.slice(1) };
 }
 export const ir = path => { location.hash = '#/' + path; };
+function rotaInicial() {
+  if (S.membro) return 'inicio';
+  if (eqPode('escolas') || eqPode('cobranca') || eqPode('acessar_escolas')) return 'empresa';
+  if (eqPode('suporte')) return 'atendimento';
+  return 'perfil';
+}
 
 async function render() {
   if (!shellEls) return;
@@ -85,8 +96,10 @@ function marcarNav(nome) {
 }
 
 function montarShell() {
-  const nomeEscola = S.escola?.nome || 'Empresa Agorê';
-  const quem = S.membro ? `${S.membro.nome} · ${S.cargo?.nome || (S.adm ? 'ADM da escola' : 'Membro')}` : 'Super ADM';
+  const nomeEscola = S.escola?.nome || 'Avaplix';
+  const quem = S.tecnico ? S.membro.nome
+    : S.membro ? `${S.membro.nome} · ${S.cargo?.nome || (S.adm ? 'Responsável da escola' : 'Membro')}`
+    : `${S.equipe.nome} · Avaplix`;
   const side = h('nav', { class: 'sidebar' },
     h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'A'),
       h('div', {}, h('div', { style: { fontWeight: 800 } }, 'Agorê'), h('div', { class: 'small muted' }, nomeEscola))),
@@ -98,12 +111,18 @@ function montarShell() {
   const title = h('div', { class: 'title' }, 'Agorê', h('div', { class: 'sub' }, nomeEscola));
   const top = h('header', { class: 'topbar' }, h('div', { class: 'logo' }, 'A'), title);
   const content = h('main', { class: 'content' });
+  const faixa = S.tecnico ? h('div', { class: 'tecnico-bar' },
+    h('span', {}, '🛠 Modo técnico Avaplix — ', h('b', {}, nomeEscola)),
+    h('button', { class: 'btn sm', onclick: async () => {
+      try { await rpc('sair_modo_tecnico'); location.hash = '#/empresa'; await recarregarSessao(); } catch (e) { erro(e); }
+    } }, 'Sair da escola')) : null;
   const bottomItems = S.membro
     ? [['inicio', 'Início', 'home'], ['salas', 'Salas', 'rooms'], ['requisicoes', 'Pedidos', 'cart'], ['agenda', 'Agenda', 'cal'], ['menu', 'Menu', 'menu']]
-    : [['empresa', 'Escolas', 'school'], ['perfil', 'Perfil', 'user'], ['menu', 'Menu', 'menu']];
+    : [['empresa', 'Escolas', 'school'], ['atendimento', 'Tickets', 'help'], ['equipe', 'Equipe', 'shield'], ['menu', 'Menu', 'menu']]
+      .filter(([r]) => r === 'menu' || itensVisiveis().some(g => g.items.some(i => i[0] === r)));
   const bottom = h('nav', { class: 'bottomnav', style: { gridTemplateColumns: `repeat(${bottomItems.length},1fr)` } },
     bottomItems.map(([r, l, ic]) => h('a', { href: '#/' + r, 'data-rota': r }, icon(ic), l)));
-  clear(root, h('div', { class: 'shell' }, side, h('div', {}, top, content)), bottom);
+  clear(root, h('div', { class: 'shell' }, side, h('div', {}, faixa, top, content)), bottom);
   shellEls = { content, title };
 }
 
@@ -145,7 +164,7 @@ function telaLogin(msg) {
       await iniciarSessao();
     } catch (err) { erro(err); botao.disabled = false; botao.textContent = 'Entrar'; }
   } },
-    h('label', { class: 'f' }, h('span', {}, 'Código da escola'), escola),
+    h('label', { class: 'f' }, h('span', {}, 'Código da escola'), escola, h('div', { class: 'small muted', style: { marginTop: '.25rem' } }, 'Equipe Avaplix: use o código "avaplix".')),
     h('label', { class: 'f' }, h('span', {}, 'Usuário'), usuario),
     h('label', { class: 'f' }, h('span', {}, 'Senha'), senha), botao);
   clear(root, h('div', { class: 'auth' }, h('div', { class: 'card' },
@@ -188,7 +207,7 @@ async function iniciarSessao() {
     await sb.auth.signOut();
     return telaLogin('Esta conta não está ativa. Fale com o ADM da sua escola.');
   }
-  if (S.membro?.trocar_senha) return telaTrocarSenha();
+  if (S.membro?.trocar_senha && !S.tecnico) return telaTrocarSenha();
   entrarNoApp();
 }
 

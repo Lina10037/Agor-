@@ -44,7 +44,7 @@ export const rpc = (fn, args) => q(sb.rpc(fn, args));
 export const limparUsuario = u => (u || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9._-]/g, '');
 export function emailInterno(usuario, codigoEscola) {
   const cod = (codigoEscola || '').trim().toLowerCase();
-  return cod && cod !== 'empresa'
+  return cod && !['empresa', 'avaplix'].includes(cod)
     ? `${limparUsuario(usuario)}@${cod}.agore.local`
     : `${limparUsuario(usuario)}@agore.local`;
 }
