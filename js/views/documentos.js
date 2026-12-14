@@ -4,7 +4,9 @@ import { S, pode, SETORES, membrosDaEscola, nomeMembro } from '../lib/state.js';
 import { enviarAnexo, urlArquivoPorId } from '../lib/files.js';
 
 // Documentos: escrever no sistema (ou importar um arquivo), revisar e gerar o documento final em PDF
-export const TIPOS_DOC = { ata: 'Ata', oficio: 'Ofício', relatorio: 'Relatório', declaracao: 'Declaração', comunicado: 'Comunicado', projeto: 'Projeto', documento: 'Outro documento' };
+export const TIPOS_DOC = { ata: 'Ata', oficio: 'Ofício', relatorio: 'Relatório', declaracao: 'Declaração', certidao: 'Certidão', autorizacao: 'Autorização', carta: 'Carta de apresentação',
+  comunicado: 'Comunicado', projeto: 'Projeto', estatuto: 'Estatuto', regimento: 'Regimento interno', contrato: 'Contrato', alvara: 'Alvará', documento: 'Outro documento' };
+const CAMPOS_MODELO = '{{nome}} {{turma}} {{turno}} {{matricula}} {{tipo}} {{validade}} {{escola}} {{data}} {{ano}} {{presidente}}';
 
 let purify = null;
 async function limpar(html) {
@@ -32,24 +34,34 @@ function modelo(tipo) {
 
 export default async function render(el, args, filtro = 'todos') {
   if (args?.[0] === 'novo') return editor(el, null);
+  if (args?.[0] === 'modelo') return editor(el, null, true);
   if (args?.[0]) return abrir(el, args[0]);
   const [lista, membros] = await Promise.all([
-    q(sb.from('documentos').select('id,numero,tipo,titulo,status,setor,criado_por,atualizado_em,visibilidade').order('atualizado_em', { ascending: false }).limit(300)),
+    q(sb.from('documentos').select('id,numero,tipo,titulo,status,setor,criado_por,atualizado_em,visibilidade,modelo,modelo_id,socio_id,acervo,versao,arquivo_origem').order('atualizado_em', { ascending: false }).limit(500)),
     membrosDaEscola(),
   ]);
-  const mostrar = filtro === 'meus' ? lista.filter(d => d.criado_por === S.user.id) : filtro === 'rascunhos' ? lista.filter(d => d.status === 'rascunho') : lista;
+  const comuns = lista.filter(d => !d.modelo && !d.acervo && !d.modelo_id);
+  const grupos = { todos: comuns, meus: comuns.filter(d => d.criado_por === S.user.id), rascunhos: comuns.filter(d => d.status === 'rascunho'),
+    modelos: lista.filter(d => d.modelo), emitidos: lista.filter(d => d.modelo_id), acervo: lista.filter(d => d.acervo) };
+  const mostrar = grupos[filtro] || comuns;
   clear(el,
     h('div', { class: 'head' }, h('h1', {}, 'Documentos'), h('div', { class: 'row' },
       btn('Novo documento', () => { location.hash = '#/documentos/novo'; }, 'primary', 'plus'),
-      btn('Importar arquivo', () => importar(), '', 'upload'))),
+      btn('Importar arquivo', () => importar(), '', 'upload'),
+      btn('Emitir declaração', () => emitir(grupos.modelos), '', 'star'))),
     h('p', { class: 'small muted' }, 'Escreva atas, ofícios, relatórios e declarações aqui mesmo, ou importe um arquivo do Word. Depois de revisar, gere o documento em PDF com o cabeçalho da escola.'),
-    tabs([['todos', 'Todos'], ['meus', 'Meus'], ['rascunhos', 'Rascunhos']], filtro, k => render(el, [], k)),
+    tabs([['todos', 'Documentos'], ['meus', 'Meus'], ['rascunhos', 'Rascunhos'], ['modelos', `Modelos (${grupos.modelos.length})`], ['emitidos', 'Emitidos'], ['acervo', 'Acervo institucional']], filtro, k => render(el, [], k)),
+    filtro === 'modelos' ? h('div', { class: 'card' }, h('p', { class: 'small' }, 'Modelos são textos com campos automáticos. Escreva, por exemplo, "Declaramos que {{nome}}, da turma {{turma}}…" e, ao emitir para um sócio, o sistema preenche tudo.'),
+      h('p', { class: 'small muted' }, 'Campos disponíveis: ' + CAMPOS_MODELO), btn('Novo modelo', () => { location.hash = '#/documentos/modelo'; }, 'primary sm', 'plus')) : null,
+    filtro === 'acervo' ? h('div', { class: 'card' }, h('p', { class: 'small' }, 'Estatuto, regimento, contratos, certidões, alvarás e atas antigas: suba os arquivos aqui, separados por tipo e com controle de versão.'),
+      btn('Adicionar ao acervo', () => acervo(null), 'primary sm', 'upload')) : null,
     mostrar.length ? h('div', { class: 'card' }, h('ul', { class: 'list' }, mostrar.map(d => h('li', { class: 'click', onclick: () => { location.hash = '#/documentos/' + d.id; } },
       icon('doc'),
       h('div', { class: 'grow' }, h('div', { class: 't' }, d.titulo),
         h('div', { class: 's' }, `${TIPOS_DOC[d.tipo]} nº ${d.numero} · ${SETORES[d.setor] || 'Escola'} · ${nomeMembro(membros, d.criado_por)} · ${dt(d.atualizado_em, true)}`)),
+      d.versao > 1 ? badge('v' + d.versao) : null,
       d.visibilidade === 'setor' ? badge('só do setor') : null,
-      badge(d.status === 'final' ? 'finalizado' : 'rascunho', d.status === 'final' ? 'ok' : 'warn'))))) : empty('Nenhum documento ainda.', 'doc'));
+      d.modelo ? badge('modelo', 'brand') : badge(d.status === 'final' ? 'finalizado' : 'rascunho', d.status === 'final' ? 'ok' : 'warn'))))) : empty('Nada aqui ainda.', 'doc'));
 }
 
 async function importar() {
@@ -102,11 +114,14 @@ async function abrir(el, id) {
       d.status === 'final' && (d.criado_por === S.user.id || pode('atas')) ? btn('Reabrir como rascunho', async () => {
         try { await q(sb.from('documentos').update({ status: 'rascunho' }).eq('id', id)); abrir(el, id); } catch (e) { erro(e); }
       }, 'ghost') : null,
-      d.arquivo_origem ? btn('Arquivo original', () => urlArquivoPorId(d.arquivo_origem).catch(erro), '', 'file') : null),
+      d.arquivo_origem ? btn('Arquivo original', () => urlArquivoPorId(d.arquivo_origem).catch(erro), '', 'file') : null,
+      d.modelo ? btn('Emitir para um sócio', () => emitir([d]), 'primary', 'star') : null,
+      d.acervo ? btn('Nova versão', () => acervo(d), '', 'upload') : null),
     h('div', { class: 'card' }, view));
 }
 
-async function editor(el, d) {
+async function editor(el, d, ehModelo = false) {
+  ehModelo = ehModelo || !!d?.modelo;
   const tipo = h('select', {}, Object.entries(TIPOS_DOC).map(([k, l]) => h('option', { value: k, selected: k === (d?.tipo || 'documento') }, l)));
   const titulo = h('input', { value: d?.titulo || '', placeholder: 'Título do documento' });
   const vis = h('select', {}, h('option', { value: 'todos' }, 'Todos os membros veem'), h('option', { value: 'setor', selected: d?.visibilidade === 'setor' }, 'Só o meu setor vê'));
@@ -127,7 +142,7 @@ async function editor(el, d) {
     h('button', { type: 'button', onmousedown: e => { e.preventDefault(); cmd('undo'); } }, '↶'));
   const salvar = async (depois) => {
     if (!titulo.value.trim()) return toast('Dê um título ao documento.', 'bad');
-    const dados = { tipo: tipo.value, titulo: titulo.value.trim(), conteudo: await limpar(area.innerHTML), visibilidade: vis.value };
+    const dados = { tipo: tipo.value, titulo: titulo.value.trim(), conteudo: await limpar(area.innerHTML), visibilidade: vis.value, modelo: ehModelo };
     try {
       const r = d ? await q(sb.from('documentos').update(dados).eq('id', d.id).select().single()) : await q(sb.from('documentos').insert(dados).select().single());
       toast('Salvo', 'ok');
@@ -138,9 +153,10 @@ async function editor(el, d) {
   };
   clear(el,
     h('a', { href: d ? '#/documentos/' + d.id : '#/documentos', class: 'small' }, '‹ Voltar'),
-    h('div', { class: 'head' }, h('h1', {}, d ? 'Editar documento' : 'Novo documento'),
+    h('div', { class: 'head' }, h('h1', {}, ehModelo ? (d ? 'Editar modelo' : 'Novo modelo') : d ? 'Editar documento' : 'Novo documento'),
       h('div', { class: 'row' }, btn('Salvar', () => salvar(), 'primary', 'check'), btn('Salvar e ver', () => salvar('ver'), '', 'doc'))),
     h('div', { class: 'grid c3' }, h('label', { class: 'f' }, h('span', {}, 'Tipo (troca o modelo)'), tipo), h('label', { class: 'f' }, h('span', {}, 'Título'), titulo), h('label', { class: 'f' }, h('span', {}, 'Quem vê'), vis)),
+    ehModelo ? h('p', { class: 'small', style: { background: 'var(--bg)', padding: '.6rem', borderRadius: '10px' } }, 'Campos automáticos: ', h('code', {}, CAMPOS_MODELO)) : null,
     bar, area,
     h('p', { class: 'small muted' }, 'Dica: cole textos de outros lugares normalmente. Quando terminar, abra o documento e toque em "Gerar PDF".'));
 }
@@ -158,4 +174,45 @@ export function gerarPdf(d, html) {
   <div class="rod">${esc(TIPOS_DOC[d.tipo])} nº ${d.numero} · gerado pelo Agorê em ${new Date().toLocaleString('pt-BR')}${d.status === 'final' ? '' : ' · RASCUNHO'}</div>
   <script>setTimeout(()=>print(),300)<\/script></body></html>`);
   w.document.close();
+}
+
+// ---------- emissão de declarações a partir de modelos ----------
+async function emitir(modelos) {
+  if (!modelos.length) return toast('Crie um modelo primeiro (aba Modelos).', 'bad');
+  const socios = await q(sb.from('socios').select('id,nome,turma,turno,matricula,tipo,validade').eq('ativo', true).order('nome').limit(3000));
+  if (!socios.length) return toast('Cadastre os sócios em "Cadastro e carteirinhas" primeiro.', 'bad');
+  const v = await formModal('Emitir documento', [
+    { name: 'modelo', label: 'Modelo', type: 'select', required: true, options: modelos.map(m => ({ value: m.id, label: m.titulo })) },
+    { name: 'socio', label: 'Para quem', type: 'select', required: true, options: socios.map(x => ({ value: x.id, label: `${x.nome}${x.turma ? ' — ' + x.turma : ''}` })) },
+  ], { modelo: modelos[0].id }, { okLabel: 'Gerar documento' });
+  if (!v) return;
+  try {
+    const m = await q(sb.from('documentos').select('*').eq('id', v.modelo).single());
+    const so = socios.find(x => x.id === v.socio);
+    const pres = (await q(sb.from('membros').select('nome,cargo_id,cargos(nome)').eq('ativo', true))).find(x => x.cargos?.nome === 'Presidente')?.nome || '';
+    const vals = { nome: so.nome, turma: so.turma || '', turno: so.turno || '', matricula: so.matricula || '', tipo: so.tipo, validade: so.validade ? dt(so.validade) : '',
+      escola: S.escola.nome, data: hojeExtenso(), ano: String(new Date().getFullYear()), presidente: pres };
+    const conteudo = m.conteudo.replace(/{{\s*(\w+)\s*}}/g, (x, k) => k in vals ? esc(vals[k]) : x);
+    const d = await q(sb.from('documentos').insert({ tipo: m.tipo, titulo: `${m.titulo} — ${so.nome}`, conteudo: await limpar(conteudo), modelo_id: m.id, socio_id: so.id, status: 'final' }).select().single());
+    toast('Documento gerado e guardado em "Emitidos"', 'ok'); location.hash = '#/documentos/' + d.id;
+  } catch (e) { erro(e); }
+}
+
+// ---------- acervo institucional com versões ----------
+async function acervo(anterior) {
+  const v = await formModal(anterior ? `Nova versão — ${anterior.titulo}` : 'Adicionar ao acervo', [
+    anterior ? null : { name: 'titulo', label: 'Nome do documento', required: true, placeholder: 'ex.: Estatuto do Grêmio' },
+    anterior ? null : { name: 'tipo', label: 'Tipo', type: 'select', required: true, options: Object.entries(TIPOS_DOC).map(([value, label]) => ({ value, label })) },
+    { name: 'arquivo', label: 'Arquivo (PDF, Word, imagem…)', type: 'file', required: true },
+    { name: 'obs', label: 'Observação (o que mudou, validade…)' },
+  ].filter(Boolean), { tipo: 'estatuto' }, { okLabel: 'Guardar' });
+  if (!v?.arquivo) return;
+  try {
+    const a = await enviarAnexo(v.arquivo, 'acervo');
+    const d = await q(sb.from('documentos').insert({
+      tipo: anterior?.tipo || v.tipo, titulo: anterior?.titulo || v.titulo, acervo: true, status: 'final', arquivo_origem: a.id,
+      versao: (anterior?.versao || 0) + 1, anterior: anterior?.id || null,
+      conteudo: `<p>Arquivo: <b>${esc(v.arquivo.name)}</b></p>${v.obs ? `<p>${esc(v.obs)}</p>` : ''}<p>Versão ${(anterior?.versao || 0) + 1} — ${hojeExtenso()}</p>` }).select().single());
+    toast('Guardado no acervo', 'ok'); location.hash = '#/documentos/' + d.id;
+  } catch (e) { erro(e); }
 }

@@ -38,6 +38,7 @@ const VIEWS = {
   solicitacoes: () => import('./views/solicitacoes.js'),
   faltas: () => import('./views/faltas.js'),
   os: () => import('./views/os.js'),
+  pautas: () => import('./views/pautas.js'),
 };
 
 const sempre = () => true;
@@ -47,8 +48,8 @@ export const NAV = [
     ['inicio', 'Início', 'home'], ['salas', 'Chat e salas', 'rooms'], ['agenda', 'Agenda', 'cal'], ['tarefas', 'Tarefas', 'task'],
     ['avisos', 'Avisos', 'bell']] },
   { grp: 'Secretaria', when: membro, items: [
-    ['reunioes', 'Reuniões e atas', 'doc'], ['documentos', 'Documentos', 'file'], ['formularios', 'Formulários', 'task'],
-    ['faltas', 'Faltas', 'bell'], ['socios', 'Cadastro e carteirinhas', 'users'], ['portaria', 'Portaria (presença)', 'pos', () => pode('portaria') || ehAdm()]] },
+    ['reunioes', 'Reuniões e atas', 'doc'], ['pautas', 'Pautas e votações', 'check'], ['documentos', 'Documentos', 'file'], ['formularios', 'Formulários', 'task'],
+    ['faltas', 'Faltas', 'bell'], ['socios', 'Cadastro e carteirinhas', 'users'], ['portaria', 'Portaria e acesso', 'pos', () => pode('portaria') || ehAdm()]] },
   { grp: 'Pedidos e serviços', when: membro, items: [
     ['requisicoes', 'Material e compras', 'cart'], ['solicitacoes', 'Solicitações e reservas', 'inbox'], ['os', 'Ordens de serviço', 'gear']] },
   { grp: 'Recursos', when: membro, items: [
@@ -252,10 +253,40 @@ async function telaCarteirinha(codigo) {
   } catch (e) { clear(root, h('div', { class: 'auth' }, h('div', { class: 'card' }, h('h2', {}, 'Carteirinha'), h('p', {}, e.message)))); }
 }
 
+// ---------- ficha médica pelo portal do sócio (link secreto, sem login) ----------
+async function telaFicha(token) {
+  clear(root, spinner());
+  try {
+    const [{ CAMPOS_FICHA }, d] = await Promise.all([import('./lib/ficha.js'), rpc('ficha_portal', { p_token: token })]);
+    if (!d) throw new Error('Link inválido ou expirado. Peça um novo link ao grêmio.');
+    document.documentElement.style.setProperty('--brand', d.cor || '#2f6fed');
+    const f = d.ficha || {};
+    const inputs = {};
+    const form = h('form', { onsubmit: e => e.preventDefault() }, CAMPOS_FICHA.map(c => {
+      let i;
+      if (c.type === 'textarea') i = h('textarea', { style: { minHeight: '70px' } }, f[c.name] || '');
+      else if (c.type === 'select') i = h('select', {}, h('option', { value: '' }, '—'), c.options.map(o => h('option', { value: o.value, selected: o.value === f[c.name] }, o.label)));
+      else i = h('input', { type: c.type || 'text', value: f[c.name] || '' });
+      inputs[c.name] = i;
+      return h('label', { class: 'f' }, h('span', {}, c.label), i);
+    }));
+    const salvar = h('button', { class: 'btn primary block', onclick: async () => {
+      const dados = Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim() || null]));
+      try { await rpc('salvar_ficha_portal', { p_token: token, p_dados: dados }); toast('Ficha salva. Obrigado!', 'ok'); } catch (e) { erro(e); }
+    } }, 'Salvar ficha');
+    clear(root, h('div', { class: 'auth' }, h('div', { class: 'card', style: { width: 'min(560px,100%)' } },
+      h('h1', {}, 'Ficha médica'), h('p', { class: 'muted' }, `${d.nome}${d.turma ? ' · ' + d.turma : ''} — ${d.escola}`),
+      h('p', { class: 'small muted' }, 'Preencha ou atualize sempre que algo mudar (novo remédio, alergia, contato). Só pessoas autorizadas do grêmio veem estes dados, e cada acesso fica registrado. Para menores de idade, o responsável deve preencher.'),
+      form, salvar)));
+  } catch (e) { clear(root, h('div', { class: 'auth' }, h('div', { class: 'card' }, h('h2', {}, 'Ficha médica'), h('p', {}, e.message)))); }
+}
+
 // ---------- início ----------
+const rotaFicha = () => location.hash.match(/^#\/ficha\/([a-z0-9]+)/i)?.[1];
 const rotaCarteirinha = () => location.hash.match(/^#\/c\/([a-z0-9-]+)/i)?.[1];
 if (!initSupabase()) telaConfig();
 else if (rotaCarteirinha()) telaCarteirinha(rotaCarteirinha());
+else if (rotaFicha()) telaFicha(rotaFicha());
 else iniciarSessao();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {

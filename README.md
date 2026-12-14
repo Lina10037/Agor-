@@ -23,13 +23,17 @@ Funciona no navegador (celular e computador) e como **APK Android**. O banco é 
 | **Esportes** | Campeonatos por pontos corridos ou mata-mata, geração automática de jogos, placar ao vivo e classificação. |
 | **Eventos, Avisos, Agenda, Demandas** | Planejamento com checklist e orçamento, mural interno, agenda unificada e demandas trazidas pelas turmas. |
 | **Cadastro e carteirinhas** | Cadastro de alunos, membros, professores e funcionários (um a um ou em lote) e carteirinha digital com QR Code. O link da carteirinha funciona como **portal do sócio**, sem login. |
-| **Portaria** | Confirma presença em reuniões e eventos lendo o QR da carteirinha pela câmera ou buscando pelo nome. A lista de presença pode ser importada na ata. |
+| **Portaria e acesso** | Regras por ponto de acesso (quem entra, dias e horários); leitura do QR com tela verde/vermelha e o motivo; bloqueio individual; registro de todas as entradas. |
+| **Presença** | Confirma presença em reuniões e eventos lendo o QR da carteirinha pela câmera ou buscando pelo nome. A lista de presença pode ser importada na ata. |
 | **Documentos** | Atas, ofícios, relatórios, declarações, comunicados e projetos escritos no próprio sistema (com modelos) ou importados do Word; depois é só gerar o PDF com o cabeçalho da escola. |
 | **Formulários internos** | Perguntas de vários tipos, enviadas para todos, para setores ou para pessoas escolhidas; respostas em tabela e planilha. |
 | **Chat** | Sala Geral (público), salas por setor, grupos e conversas privadas entre duas pessoas. |
 | **Patrimônio** | Bens com plaqueta, foto, nota, valor, local e responsável; transferência, manutenção, baixa, histórico completo e relatório de inventário em PDF. |
 | **Solicitações** | Orçamento, despesa (vai para o caixa ao ser aprovada), projeto e reserva de espaço, cada uma com suas etapas de aprovação. |
-| **Ordens de serviço** | O.S. de manutenção (espaço, ferramenta ou patrimônio) com orçamento e o que será feito; fechamento com o que foi feito, custo, quem fez e o setor. Também O.S. internas entre setores. |
+| **Ordens de serviço** | Cada O.S. tem número para localizar. Abertura completa (origem, prioridade, execução interna/externa, fornecedor, centro de custo, prazos, retorno programado), defeitos (grupo, defeito, solução), produtos e serviços com total, serviço a realizar e etapa atual. Fluxo: aberta → aprovação → execução → fechada (o que foi feito, custo, quem fez e setor). Concluída só volta a ser editada ou excluída depois de reaberta, com motivo e histórico. Plano de **manutenção preventiva** por data ou por uso, com quanto falta e geração da O.S. |
+| **Financeiro** | Centro de custo, competência e fornecedor nos lançamentos; DRE em tempo real; relatório de prestação de contas para assembleia em PDF. |
+| **Ficha médica** | Tipo sanguíneo, alergias, medicamentos, contato de emergência e plano de saúde. Só quem tem permissão vê, cada acesso é registrado, e o sócio (ou responsável) preenche por um link secreto. |
+| **Pautas e votações** | Membros propõem assuntos; a pauta é organizada por reunião; votações abertas ou secretas, com quórum, ligadas a pautas ou projetos. |
 | **Faltas** | Avisar que vai faltar, justificar falta com atestado e análise da Secretaria. |
 | **Agenda e tarefas** | Compromissos (pessoais, do setor ou de todos), reuniões, eventos, reservas, jogos e tarefas num só lugar. |
 | **Responsável da escola** | Cadastra os membros, define cargos e permissões, cria diretorias novas, gestões (mandatos), vê o registro de ações, as cobranças e pede mais espaço. |

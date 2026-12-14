@@ -36,7 +36,7 @@ export const PERMISSOES = {
   reunioes: 'Convocar reuniões', demandas: 'Responder demandas', esportes: 'Gerir esportes', eventos: 'Gerir eventos',
   campanhas: 'Gerir campanhas', pix: 'Cadastrar chave Pix',
   patrimonio: 'Gerir patrimônio', manutencao: 'Gerir ordens de serviço', portaria: 'Portaria (confirmar presenças)',
-  socios: 'Cadastro e carteirinhas', espacos: 'Aprovar reservas de espaço', faltas: 'Analisar faltas',
+  socios: 'Cadastro e carteirinhas', espacos: 'Aprovar reservas de espaço', faltas: 'Analisar faltas', ficha_medica: 'Ver e editar fichas médicas',
 };
 
 let cacheMembros = null;

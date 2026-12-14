@@ -1,8 +1,9 @@
 import { h, clear, dt, empty, erro, toast, formModal, confirmar, modal, btn, badge, table } from '../lib/ui.js';
-import { sb, q } from '../lib/supa.js';
+import { sb, q, rpc } from '../lib/supa.js';
 import { S, pode, ehAdm, membrosDaEscola } from '../lib/state.js';
 import { enviarAnexo } from '../lib/files.js';
 import { cartao, linkPublico, carteirinhaValida, TIPO_SOCIO } from '../lib/carteirinha.js';
+import { CAMPOS_FICHA } from '../lib/ficha.js';
 
 // Cadastro de sócios (alunos, membros, professores…) e carteirinhas digitais com QR Code
 const gerir = () => pode('socios') || ehAdm();
@@ -27,7 +28,7 @@ export default async function render(el, args) {
     clear(corpo, h('div', { class: 'card' }, table([
       { label: 'Nome', render: s => h('div', {}, h('div', { style: { fontWeight: 600 } }, s.nome), h('div', { class: 'small muted' }, TIPO_SOCIO[s.tipo])) },
       { label: 'Turma', render: s => [s.turma, s.turno].filter(Boolean).join(' · ') || '—' },
-      { label: 'Carteirinha', render: s => carteirinhaValida(s) ? badge('válida', 'ok') : badge('inativa/vencida', 'bad') },
+      { label: 'Carteirinha', render: s => s.bloqueado ? badge('bloqueada', 'bad') : carteirinhaValida(s) ? badge('válida', 'ok') : badge('inativa/vencida', 'bad') },
     ], rows, s => { location.hash = '#/socios/' + s.id; })));
   };
   const editar = async () => {
@@ -73,6 +74,8 @@ async function formSocio(s) {
     { name: 'matricula', label: 'Matrícula' }, { name: 'validade', label: 'Validade da carteirinha', type: 'date' },
     { name: 'foto', label: 'Foto (opcional; fica visível só para Secretaria e portaria)', type: 'file', accept: 'image/*' },
     s ? { name: 'ativo', label: 'Carteirinha ativa', type: 'checkbox' } : null,
+    s ? { name: 'bloqueado', label: 'Bloquear entrada na portaria', type: 'checkbox' } : null,
+    s ? { name: 'bloqueio_motivo', label: 'Motivo do bloqueio (aparece na portaria)' } : null,
   ].filter(Boolean), s || { tipo: 'aluno' });
   if (!v) return null;
   try {
@@ -107,7 +110,9 @@ async function ficha(el, id) {
         h('div', { class: 'row', style: { marginTop: '.8rem' } },
           btn('Copiar link (portal do sócio)', () => navigator.clipboard.writeText(link).then(() => toast('Link copiado', 'ok')), 'primary sm'),
           navigator.share ? btn('Enviar', () => navigator.share({ title: 'Carteirinha digital', url: link }).catch(() => {}), 'sm') : null,
-          btn('Imprimir', () => imprimir([s]), 'sm', 'down'))),
+          btn('Imprimir', () => imprimir([s]), 'sm', 'down')),
+        s.bloqueado ? h('div', { class: 'card', style: { marginTop: '.8rem', borderColor: 'var(--bad)' } }, h('b', {}, 'Entrada bloqueada: '), s.bloqueio_motivo || 'sem motivo') : null,
+        pode('ficha_medica') || ehAdm() ? fichaMedica(s) : null),
       h('div', { class: 'card' }, h('h2', {}, 'Presenças registradas'),
         pres.length ? h('ul', { class: 'list' }, pres.map(p => h('li', {},
           h('div', { class: 'grow' }, h('div', { class: 't' }, p.reunioes?.titulo || p.eventos?.nome || '—'), h('div', { class: 's' }, dt(p.em, true))),
@@ -124,4 +129,39 @@ function imprimir(lista) {
       w.document.write(`<html><head><title>Carteirinhas</title><style>${css} body{background:#fff;padding:12px} .carteirinha{break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}</style></head><body>${area.outerHTML}<script>setTimeout(()=>print(),400)<\/script></body></html>`);
       w.document.close(); return false;
     } }] });
+}
+
+// ---------- ficha médica (só quem tem permissão; cada abertura fica registrada) ----------
+
+function fichaMedica(s) {
+  const box = h('div', { class: 'card', style: { marginTop: '.8rem' } });
+  const fechada = () => clear(box, h('h2', {}, 'Ficha médica'),
+    h('p', { class: 'small muted' }, 'Dados sensíveis. Só quem tem permissão vê, e cada abertura fica registrada (LGPD).'),
+    h('div', { class: 'row' }, btn('Abrir ficha', abrir, 'primary sm', 'shield'), btn('Link para o sócio preencher', link, 'sm', 'share')));
+  const abrir = async () => {
+    try {
+      const f = await rpc('ver_ficha', { p_socio: s.id }) || {};
+      const lin = (k, v) => v ? h('tr', {}, h('th', {}, k), h('td', { style: { whiteSpace: 'pre-wrap' } }, v)) : null;
+      clear(box, h('div', { class: 'row between' }, h('h2', { style: { margin: 0 } }, 'Ficha médica'), btn('Fechar', fechada, 'sm ghost')),
+        f.atualizado_em ? h('table', { class: 'tbl' }, h('tbody', {},
+          lin('Tipo sanguíneo', f.tipo_sanguineo), lin('Alergias', f.alergias), lin('Medicamentos', f.medicamentos), lin('Condições', f.condicoes),
+          lin('Emergência', [f.contato_nome, f.contato_parentesco, f.contato_telefone].filter(Boolean).join(' · ')),
+          lin('Plano de saúde', [f.plano_saude, f.plano_numero].filter(Boolean).join(' · ')), lin('Observações', f.observacoes),
+          lin('Atualizada', `${dt(f.atualizado_em, true)} por ${f.atualizado_por || '—'}`))) : h('p', { class: 'muted' }, 'Ficha ainda não preenchida.'),
+        f.contato_telefone ? h('a', { class: 'btn ok sm', href: 'tel:' + f.contato_telefone.replace(/[^\d+]/g, ''), style: { marginTop: '.6rem' } }, 'Ligar para o contato de emergência') : null,
+        h('div', { class: 'row', style: { marginTop: '.6rem' } }, btn('Editar ficha', async () => {
+          const v = await formModal('Ficha médica — ' + s.nome, CAMPOS_FICHA, f, { wide: true });
+          if (!v) return;
+          try { await rpc('salvar_ficha', { p_socio: s.id, p_dados: v }); toast('Ficha salva', 'ok'); abrir(); } catch (e) { erro(e); }
+        }, 'sm', 'edit')));
+    } catch (e) { erro(e); }
+  };
+  const link = async () => {
+    const tk = await rpc('link_ficha', { p_socio: s.id });
+    const url = location.origin + location.pathname + '#/ficha/' + tk;
+    try { await navigator.clipboard.writeText(url); toast('Link copiado. Envie só para o sócio ou o responsável dele.', 'ok'); }
+    catch { prompt('Copie o link:', url); }
+  };
+  fechada();
+  return box;
 }

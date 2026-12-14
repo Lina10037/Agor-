@@ -72,7 +72,7 @@ main.content { padding: 1rem; padding-bottom: calc(var(--nav-h) + 1.5rem); max-w
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1rem; }
 .card + .card, .stack > * + * { margin-top: .85rem; }
 .grid { display: grid; gap: .85rem; }
-.grid.c2 { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.grid.c2 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
 .grid.c3 { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 .grid.tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 .row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }

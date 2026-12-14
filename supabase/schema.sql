@@ -616,11 +616,11 @@ declare pres uuid;
 begin
   insert into cargos (escola_id, nome, setor, ordem, titular, permissoes) values
     (new.id, 'Presidente', 'presidencia', 1, true,
-       '{ver_todas_salas,aprovar_presidencia,reunioes,demandas,avisos,eventos,patrimonio,manutencao,portaria,socios,espacos,faltas}')
+       '{ver_todas_salas,aprovar_presidencia,reunioes,demandas,avisos,eventos,patrimonio,manutencao,portaria,socios,espacos,faltas,ficha_medica}')
     returning id into pres;
   insert into cargos (escola_id, nome, setor, ordem, titular, substitui, permissoes) values
     (new.id, 'Vice-Presidente', 'presidencia', 2, true, pres, '{ver_todas_salas,reunioes,demandas,portaria}'),
-    (new.id, 'Secretário(a)-Geral', 'secretaria', 3, true, null, '{atas,aprovar_atas,avisos,reunioes,socios,portaria,faltas}'),
+    (new.id, 'Secretário(a)-Geral', 'secretaria', 3, true, null, '{atas,aprovar_atas,avisos,reunioes,socios,portaria,faltas,ficha_medica}'),
     (new.id, '1º Secretário(a)', 'secretaria', 4, false, null, '{atas,avisos,socios,portaria}'),
     (new.id, '2º Secretário(a)', 'secretaria', 5, false, null, '{atas,avisos,socios,portaria}'),
     (new.id, 'Tesoureiro(a)-Geral', 'tesouraria', 6, true, null, '{caixa,aprovar_financeiro,pdv,almoxarifado,campanhas,pix,patrimonio}'),
@@ -628,8 +628,8 @@ begin
     (new.id, '2º Tesoureiro(a)', 'tesouraria', 8, false, null, '{caixa,pdv,almoxarifado,patrimonio}'),
     (new.id, 'Diretor(a) de Imprensa e Comunicação', 'imprensa', 10, true, null, '{avisos}'),
     (new.id, 'Diretor(a) de Cultura e Arte', 'cultura', 11, true, null, '{eventos,campanhas}'),
-    (new.id, 'Diretor(a) de Esportes e Lazer', 'esportes', 12, true, null, '{esportes,almoxarifado,manutencao}'),
-    (new.id, 'Diretor(a) Social', 'social', 13, true, null, '{campanhas}'),
+    (new.id, 'Diretor(a) de Esportes e Lazer', 'esportes', 12, true, null, '{esportes,almoxarifado,manutencao,ficha_medica,portaria}'),
+    (new.id, 'Diretor(a) Social', 'social', 13, true, null, '{campanhas,ficha_medica}'),
     (new.id, 'Diretor(a) de Meio Ambiente e Saúde', 'ambiente', 14, true, null, '{campanhas}'),
     (new.id, 'Diretor(a) de Eventos e Políticas Educacionais', 'eventos', 15, true, null, '{eventos,pdv,espacos,portaria}');
 
@@ -1738,32 +1738,6 @@ end $$;
 drop trigger if exists os_nova on public.ordens_servico;
 create trigger os_nova before insert on public.ordens_servico for each row execute function public.nova_os();
 
-create or replace function public.concluir_os(p_id uuid, p_realizado text, p_custo numeric, p_executor_nome text,
-  p_executor_membro uuid, p_executor_setor text, p_lancar boolean default false)
-returns void language plpgsql security definer set search_path = public as $$
-declare o ordens_servico;
-begin
-  select * into o from ordens_servico where id = p_id and escola_id = minha_escola() for update;
-  if o.id is null or o.status in ('concluida','cancelada') then raise exception 'O.S. não está aberta'; end if;
-  if not (tenho_perm('manutencao') or o.responsavel = auth.uid() or sou_adm_escola()) then raise exception 'Sem permissão para fechar esta O.S.'; end if;
-  if coalesce(trim(p_realizado),'') = '' then raise exception 'Descreva o que foi feito'; end if;
-  if coalesce(trim(p_executor_nome),'') = '' and p_executor_membro is null then raise exception 'Informe quem fez o serviço'; end if;
-  if coalesce(trim(p_executor_setor),'') = '' then raise exception 'Informe o setor de quem fez o serviço'; end if;
-  update ordens_servico set status = 'concluida', servico_realizado = p_realizado, custo_final = p_custo,
-    executor_nome = coalesce(nullif(trim(p_executor_nome),''), (select nome from membros where id = p_executor_membro)),
-    executor_membro = p_executor_membro, executor_setor = p_executor_setor, concluida_em = now()
-   where id = p_id;
-  if o.bem_id is not null then
-    insert into bens_historico (escola_id, bem_id, tipo, descricao, custo)
-    values (o.escola_id, o.bem_id, 'manutencao', 'O.S. #' || o.numero || ': ' || p_realizado, p_custo);
-    update bens set estado = 'bom' where id = o.bem_id and estado = 'em_manutencao';
-  end if;
-  if p_lancar and coalesce(p_custo,0) > 0 then
-    if not tenho_perm('caixa') then raise exception 'Só a Tesouraria lança o custo no caixa (feche sem lançar e avise a Tesouraria)'; end if;
-    insert into lancamentos (escola_id, tipo, valor, descricao, categoria, origem, ref_id)
-    values (o.escola_id, 'saida', p_custo, 'O.S. #' || o.numero || ' — ' || o.titulo, 'manutencao', 'os', o.id);
-  end if;
-end $$;
 
 -- ===== Compromissos (agenda) =====
 create table if not exists public.compromissos (
@@ -1873,6 +1847,435 @@ do $$ begin
 end $$;
 
 grant execute on function public.carteirinha_publica(text) to anon;
+
+-- ---------------------------------------------------------------------
+-- 17. MÓDULOS v4: O.S. completa, manutenção preventiva, controle de
+--     acesso, financeiro por centro de custo, ficha médica, modelos de
+--     documentos, pautas e votações
+-- ---------------------------------------------------------------------
+
+-- ===== Ordem de serviço completa =====
+alter table public.ordens_servico add column if not exists execucao text not null default 'interna';
+alter table public.ordens_servico add column if not exists origem text not null default 'solicitacao';
+alter table public.ordens_servico add column if not exists fornecedor text;
+alter table public.ordens_servico add column if not exists requisitante text;
+alter table public.ordens_servico add column if not exists complemento text;
+alter table public.ordens_servico add column if not exists problemas text;
+alter table public.ordens_servico add column if not exists etapa_servico text;
+alter table public.ordens_servico add column if not exists defeitos jsonb not null default '[]';   -- [{grupo, defeito, solucao}]
+alter table public.ordens_servico add column if not exists itens jsonb not null default '[]';      -- [{tipo, descricao, qtd, valor}]
+alter table public.ordens_servico add column if not exists deslocamento numeric(12,2) not null default 0;
+alter table public.ordens_servico add column if not exists desconto numeric(12,2) not null default 0;
+alter table public.ordens_servico add column if not exists prazo2 date;
+alter table public.ordens_servico add column if not exists retorno_programado timestamptz;
+alter table public.ordens_servico add column if not exists aberta_em timestamptz not null default now();
+alter table public.ordens_servico add column if not exists data_aprovacao timestamptz;
+alter table public.ordens_servico add column if not exists aprovada_por uuid;
+alter table public.ordens_servico add column if not exists entrega_em timestamptz;
+alter table public.ordens_servico add column if not exists reaberturas int not null default 0;
+alter table public.ordens_servico add column if not exists plano_id uuid;
+alter table public.ordens_servico drop constraint if exists ordens_servico_status_check;
+alter table public.ordens_servico add constraint ordens_servico_status_check check (status in
+  ('aberta','aguardando_aprovacao','aprovada','em_andamento','aguardando_material','concluida','cancelada','reaberta'));
+alter table public.ordens_servico drop constraint if exists ordens_servico_execucao_check;
+alter table public.ordens_servico add constraint ordens_servico_execucao_check check (execucao in ('interna','externa'));
+
+create table if not exists public.os_historico (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null,
+  os_id uuid not null references public.ordens_servico on delete cascade,
+  acao text not null,
+  detalhe text,
+  por uuid default auth.uid(),
+  em timestamptz not null default now()
+);
+
+create or replace function public.total_os(o ordens_servico) returns numeric
+language sql immutable as $$
+  select coalesce((select sum(coalesce((x->>'qtd')::numeric,0) * coalesce((x->>'valor')::numeric,0)) from jsonb_array_elements(o.itens) x), 0)
+       + coalesce(o.deslocamento, 0) - coalesce(o.desconto, 0);
+$$;
+
+create or replace function public.hist_os() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    insert into os_historico (escola_id, os_id, acao, detalhe) values (new.escola_id, new.id, 'aberta', 'O.S. #' || new.numero || ' aberta');
+  elsif new.status is distinct from old.status then
+    insert into os_historico (escola_id, os_id, acao, detalhe) values (new.escola_id, new.id, new.status, coalesce(new.etapa_servico, ''));
+  elsif row(new.titulo, new.descricao, new.itens, new.defeitos, new.servico_previsto, new.problemas, new.etapa_servico)
+        is distinct from row(old.titulo, old.descricao, old.itens, old.defeitos, old.servico_previsto, old.problemas, old.etapa_servico) then
+    insert into os_historico (escola_id, os_id, acao, detalhe) values (new.escola_id, new.id, 'editada', null);
+  end if;
+  return null;
+end $$;
+drop trigger if exists os_hist on public.ordens_servico;
+create trigger os_hist after insert or update on public.ordens_servico for each row execute function public.hist_os();
+
+-- aprovar orçamento da O.S.
+create or replace function public.aprovar_os(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not (tenho_perm('manutencao') or tenho_perm('aprovar_presidencia') or sou_adm_escola()) then raise exception 'Sem permissão para aprovar O.S.'; end if;
+  update ordens_servico set status = 'aprovada', data_aprovacao = now(), aprovada_por = auth.uid()
+   where id = p_id and escola_id = minha_escola() and status in ('aberta','aguardando_aprovacao','reaberta');
+  if not found then raise exception 'A O.S. não está aguardando aprovação'; end if;
+end $$;
+
+-- reabrir uma O.S. concluída ou cancelada (só assim ela pode ser editada ou excluída)
+create or replace function public.reabrir_os(p_id uuid, p_motivo text) returns void
+language plpgsql security definer set search_path = public as $$
+declare o ordens_servico;
+begin
+  if not (tenho_perm('manutencao') or sou_adm_escola()) then raise exception 'Só quem gerencia as O.S. pode reabrir'; end if;
+  if coalesce(trim(p_motivo),'') = '' then raise exception 'Informe o motivo da reabertura'; end if;
+  select * into o from ordens_servico where id = p_id and escola_id = minha_escola() for update;
+  if o.id is null or o.status not in ('concluida','cancelada') then raise exception 'Só O.S. concluída ou cancelada pode ser reaberta'; end if;
+  update ordens_servico set status = 'reaberta', reaberturas = reaberturas + 1, concluida_em = null where id = p_id;
+  insert into os_historico (escola_id, os_id, acao, detalhe) values (o.escola_id, o.id, 'reaberta_motivo', p_motivo);
+end $$;
+
+-- ===== Manutenção preventiva (planos por patrimônio/espaço) =====
+alter table public.bens add column if not exists medida_atual numeric(14,2);
+alter table public.bens add column if not exists unidade_medida text;   -- horas de uso, km, usos…
+create table if not exists public.manut_planos (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  bem_id uuid references public.bens on delete cascade,
+  espaco_id uuid references public.espacos on delete cascade,
+  descricao text not null,
+  atividade text not null default 'preventiva' check (atividade in ('corretiva','preventiva','preditiva','limpeza','inspecao')),
+  modalidade text not null default 'recorrente' check (modalidade in ('unico','recorrente')),
+  tipo text not null default 'data' check (tipo in ('data','uso')),
+  frequencia numeric(14,2),            -- dias (tipo data) ou unidades de uso (tipo uso)
+  antecedencia numeric(14,2) not null default 7,
+  proxima_data date,
+  proxima_medida numeric(14,2),
+  ultima_execucao date,
+  ativo boolean not null default true,
+  created_at timestamptz not null default now()
+);
+alter table public.ordens_servico drop constraint if exists ordens_servico_plano_fk;
+alter table public.ordens_servico add constraint ordens_servico_plano_fk foreign key (plano_id) references public.manut_planos on delete set null;
+
+-- fechar O.S. (substitui a versão anterior): atualiza patrimônio, plano preventivo e caixa
+drop function if exists public.concluir_os(uuid, text, numeric, text, uuid, text, boolean);
+create or replace function public.concluir_os(p_id uuid, p_realizado text, p_custo numeric, p_executor_nome text,
+  p_executor_membro uuid, p_executor_setor text, p_lancar boolean default false, p_medida numeric default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare o ordens_servico; pl manut_planos; custo numeric;
+begin
+  select * into o from ordens_servico where id = p_id and escola_id = minha_escola() for update;
+  if o.id is null or o.status in ('concluida','cancelada') then raise exception 'O.S. não está aberta'; end if;
+  if not (tenho_perm('manutencao') or o.responsavel = auth.uid() or sou_adm_escola()) then raise exception 'Sem permissão para fechar esta O.S.'; end if;
+  if coalesce(trim(p_realizado),'') = '' then raise exception 'Descreva o que foi feito'; end if;
+  if coalesce(trim(p_executor_nome),'') = '' and p_executor_membro is null then raise exception 'Informe quem fez o serviço'; end if;
+  if coalesce(trim(p_executor_setor),'') = '' then raise exception 'Informe o setor de quem fez o serviço'; end if;
+  custo := coalesce(p_custo, total_os(o));
+  update ordens_servico set status = 'concluida', servico_realizado = p_realizado, custo_final = custo,
+    executor_nome = coalesce(nullif(trim(p_executor_nome),''), (select nome from membros where id = p_executor_membro)),
+    executor_membro = p_executor_membro, executor_setor = p_executor_setor, concluida_em = now(), entrega_em = coalesce(entrega_em, now())
+   where id = p_id;
+  if o.bem_id is not null then
+    insert into bens_historico (escola_id, bem_id, tipo, descricao, custo)
+    values (o.escola_id, o.bem_id, 'manutencao', 'O.S. #' || o.numero || ': ' || p_realizado, custo);
+    update bens set estado = 'bom', medida_atual = coalesce(p_medida, medida_atual) where id = o.bem_id and estado in ('em_manutencao','bom','regular','ruim');
+  end if;
+  if o.plano_id is not null then
+    select * into pl from manut_planos where id = o.plano_id;
+    if pl.modalidade = 'unico' then
+      update manut_planos set ativo = false, ultima_execucao = current_date where id = pl.id;
+    elsif pl.tipo = 'data' then
+      update manut_planos set ultima_execucao = current_date, proxima_data = current_date + coalesce(pl.frequencia, 30)::int where id = pl.id;
+    else
+      update manut_planos set ultima_execucao = current_date,
+        proxima_medida = coalesce(p_medida, (select medida_atual from bens where id = pl.bem_id), pl.proxima_medida, 0) + coalesce(pl.frequencia, 0)
+       where id = pl.id;
+    end if;
+  end if;
+  if p_lancar and custo > 0 then
+    if not tenho_perm('caixa') then raise exception 'Só a Tesouraria lança o custo no caixa (feche sem lançar e avise a Tesouraria)'; end if;
+    insert into lancamentos (escola_id, tipo, valor, descricao, categoria, origem, ref_id, centro_custo)
+    values (o.escola_id, 'saida', custo, 'O.S. #' || o.numero || ' — ' || o.titulo, 'manutencao', 'os', o.id, o.setor);
+  end if;
+end $$;
+
+-- ===== Controle de acesso (portaria) =====
+alter table public.socios add column if not exists bloqueado boolean not null default false;
+alter table public.socios add column if not exists bloqueio_motivo text;
+create table if not exists public.pontos_acesso (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  nome text not null,
+  tipos_permitidos text[] not null default '{aluno,membro,professor,funcionario,outro}',
+  dias int[] not null default '{0,1,2,3,4,5,6}',          -- 0 = domingo
+  hora_inicio time,
+  hora_fim time,
+  ativo boolean not null default true
+);
+create table if not exists public.acessos (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null,
+  ponto_id uuid references public.pontos_acesso on delete set null,
+  socio_id uuid references public.socios on delete set null,
+  codigo text,
+  liberado boolean not null,
+  motivo text,
+  por uuid default auth.uid(),
+  em timestamptz not null default now()
+);
+create index if not exists acessos_idx on public.acessos (escola_id, em desc);
+
+create or replace function public.validar_acesso(p_codigo text, p_ponto uuid) returns json
+language plpgsql security definer set search_path = public as $$
+declare pt pontos_acesso; so socios; agora timestamp := now() at time zone 'America/Sao_Paulo'; mot text := null;
+begin
+  if not (tenho_perm('portaria') or sou_adm_escola()) then raise exception 'Você não é responsável pela portaria'; end if;
+  select * into pt from pontos_acesso where id = p_ponto and escola_id = minha_escola();
+  if pt.id is null then raise exception 'Escolha o ponto de acesso'; end if;
+  select * into so from socios where (codigo = p_codigo or id::text = p_codigo) and escola_id = minha_escola();
+  if so.id is null then mot := 'Carteirinha não encontrada nesta escola';
+  elsif not so.ativo then mot := 'Carteirinha inativa';
+  elsif so.bloqueado then mot := 'Bloqueado: ' || coalesce(so.bloqueio_motivo, 'sem motivo informado');
+  elsif so.validade is not null and so.validade < agora::date then mot := 'Carteirinha vencida em ' || to_char(so.validade, 'DD/MM/YYYY');
+  elsif not pt.ativo then mot := 'Ponto de acesso desativado';
+  elsif not (so.tipo = any(pt.tipos_permitidos)) then mot := 'Entrada não permitida para ' || so.tipo || ' neste ponto';
+  elsif not (extract(dow from agora)::int = any(pt.dias)) then mot := 'Fora dos dias permitidos';
+  elsif pt.hora_inicio is not null and agora::time < pt.hora_inicio then mot := 'Antes do horário (abre às ' || to_char(pt.hora_inicio, 'HH24:MI') || ')';
+  elsif pt.hora_fim is not null and agora::time > pt.hora_fim then mot := 'Depois do horário (fecha às ' || to_char(pt.hora_fim, 'HH24:MI') || ')';
+  end if;
+  insert into acessos (escola_id, ponto_id, socio_id, codigo, liberado, motivo)
+  values (minha_escola(), pt.id, so.id, left(p_codigo, 80), mot is null, coalesce(mot, 'Liberado'));
+  return json_build_object('liberado', mot is null, 'motivo', coalesce(mot, 'Entrada liberada'),
+    'nome', so.nome, 'tipo', so.tipo, 'turma', so.turma, 'foto', so.foto_arquivo);
+end $$;
+
+-- ===== Financeiro por centro de custo e competência =====
+alter table public.lancamentos add column if not exists centro_custo text;
+alter table public.lancamentos add column if not exists competencia date;
+alter table public.lancamentos add column if not exists fornecedor text;
+
+-- ===== Ficha médica (dados sensíveis: só quem tem permissão; todo acesso fica registrado) =====
+alter table public.socios drop column if exists ficha_token;
+-- link secreto da ficha (fica numa tabela à parte: membros comuns não enxergam)
+create table if not exists public.ficha_links (
+  socio_id uuid primary key references public.socios on delete cascade,
+  escola_id uuid not null,
+  token text not null unique default substr(replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', ''), 1, 32),
+  criado_em timestamptz not null default now()
+);
+create table if not exists public.fichas_medicas (
+  socio_id uuid primary key references public.socios on delete cascade,
+  escola_id uuid not null,
+  tipo_sanguineo text, alergias text, medicamentos text, condicoes text,
+  contato_nome text, contato_telefone text, contato_parentesco text,
+  plano_saude text, plano_numero text, observacoes text,
+  atualizado_em timestamptz not null default now(),
+  atualizado_por text
+);
+create table if not exists public.fichas_acessos (
+  id bigserial primary key,
+  escola_id uuid, socio_id uuid, por uuid default auth.uid(), acao text, em timestamptz not null default now()
+);
+
+create or replace function public.ver_ficha(p_socio uuid) returns json
+language plpgsql security definer set search_path = public as $$
+declare r json; esc uuid;
+begin
+  select escola_id into esc from socios where id = p_socio;
+  if esc is distinct from minha_escola() or not (tenho_perm('ficha_medica') or sou_adm_escola()) then
+    raise exception 'Você não tem permissão para ver fichas médicas';
+  end if;
+  insert into fichas_acessos (escola_id, socio_id, acao) values (esc, p_socio, 'visualizou');
+  select row_to_json(f) into r from fichas_medicas f where socio_id = p_socio;
+  return r;
+end $$;
+
+create or replace function public.salvar_ficha(p_socio uuid, p_dados jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare esc uuid;
+begin
+  select escola_id into esc from socios where id = p_socio;
+  if esc is distinct from minha_escola() or not (tenho_perm('ficha_medica') or sou_adm_escola()) then
+    raise exception 'Você não tem permissão para editar fichas médicas';
+  end if;
+  insert into fichas_medicas (socio_id, escola_id) values (p_socio, esc) on conflict (socio_id) do nothing;
+  update fichas_medicas set tipo_sanguineo = p_dados->>'tipo_sanguineo', alergias = p_dados->>'alergias', medicamentos = p_dados->>'medicamentos',
+    condicoes = p_dados->>'condicoes', contato_nome = p_dados->>'contato_nome', contato_telefone = p_dados->>'contato_telefone',
+    contato_parentesco = p_dados->>'contato_parentesco', plano_saude = p_dados->>'plano_saude', plano_numero = p_dados->>'plano_numero',
+    observacoes = p_dados->>'observacoes', atualizado_em = now(), atualizado_por = (select nome from membros where id = auth.uid())
+   where socio_id = p_socio;
+  insert into fichas_acessos (escola_id, socio_id, acao) values (esc, p_socio, 'editou');
+end $$;
+
+-- portal: o próprio sócio (ou responsável) abre pelo link secreto da ficha
+create or replace function public.ficha_portal(p_token text) returns json
+language sql stable security definer set search_path = public as $$
+  select json_build_object('nome', s.nome, 'turma', s.turma, 'escola', e.nome, 'cor', e.cor, 'ficha', (select row_to_json(f) from fichas_medicas f where f.socio_id = s.id))
+  from ficha_links l join socios s on s.id = l.socio_id join escolas e on e.id = s.escola_id where l.token = p_token and length(p_token) >= 20;
+$$;
+create or replace function public.salvar_ficha_portal(p_token text, p_dados jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare so socios;
+begin
+  select s.* into so from ficha_links l join socios s on s.id = l.socio_id where l.token = p_token and length(p_token) >= 20;
+  if so.id is null then raise exception 'Link inválido'; end if;
+  insert into fichas_medicas (socio_id, escola_id) values (so.id, so.escola_id) on conflict (socio_id) do nothing;
+  update fichas_medicas set tipo_sanguineo = left(p_dados->>'tipo_sanguineo', 10), alergias = left(p_dados->>'alergias', 1000),
+    medicamentos = left(p_dados->>'medicamentos', 1000), condicoes = left(p_dados->>'condicoes', 1000),
+    contato_nome = left(p_dados->>'contato_nome', 120), contato_telefone = left(p_dados->>'contato_telefone', 40),
+    contato_parentesco = left(p_dados->>'contato_parentesco', 60), plano_saude = left(p_dados->>'plano_saude', 120),
+    plano_numero = left(p_dados->>'plano_numero', 60), observacoes = left(p_dados->>'observacoes', 1000),
+    atualizado_em = now(), atualizado_por = 'Portal do sócio'
+   where socio_id = so.id;
+  insert into fichas_acessos (escola_id, socio_id, por, acao) values (so.escola_id, so.id, null, 'editou pelo portal');
+end $$;
+
+create or replace function public.link_ficha(p_socio uuid, p_novo boolean default false) returns text
+language plpgsql security definer set search_path = public as $$
+declare t text; esc uuid;
+begin
+  if not (tenho_perm('ficha_medica') or sou_adm_escola()) then raise exception 'Sem permissão'; end if;
+  select escola_id into esc from socios where id = p_socio;
+  if esc is distinct from minha_escola() then raise exception 'Cadastro não encontrado'; end if;
+  if p_novo then delete from ficha_links where socio_id = p_socio; end if;
+  insert into ficha_links (socio_id, escola_id) values (p_socio, esc) on conflict (socio_id) do nothing;
+  select token into t from ficha_links where socio_id = p_socio;
+  return t;
+end $$;
+drop function if exists public.novo_link_ficha(uuid);
+
+-- ===== Documentos: modelos, emissão para sócios e acervo institucional =====
+alter table public.documentos drop constraint if exists documentos_tipo_check;
+alter table public.documentos add constraint documentos_tipo_check check (tipo in
+  ('ata','oficio','relatorio','declaracao','comunicado','projeto','documento','certidao','autorizacao','carta','estatuto','regimento','contrato','alvara'));
+alter table public.documentos add column if not exists modelo boolean not null default false;
+alter table public.documentos add column if not exists modelo_id uuid references public.documentos on delete set null;
+alter table public.documentos add column if not exists socio_id uuid references public.socios on delete set null;
+alter table public.documentos add column if not exists acervo boolean not null default false;
+alter table public.documentos add column if not exists versao int not null default 1;
+alter table public.documentos add column if not exists anterior uuid references public.documentos on delete set null;
+
+-- ===== Pautas e votações =====
+create table if not exists public.pautas (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  reuniao_id uuid references public.reunioes on delete set null,
+  titulo text not null,
+  descricao text,
+  ordem int not null default 100,
+  status text not null default 'proposta' check (status in ('proposta','aceita','em_discussao','deliberada','rejeitada','adiada')),
+  deliberacao text,
+  proposto_por uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.votacoes (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  titulo text not null,
+  descricao text,
+  pauta_id uuid references public.pautas on delete set null,
+  solicitacao_id uuid references public.solicitacoes on delete set null,
+  secreta boolean not null default false,
+  opcoes text[] not null default '{Sim,Não,Abstenção}',
+  para_todos boolean not null default true,
+  destino_setores text[] not null default '{}',
+  fecha_em timestamptz,
+  quorum int,
+  status text not null default 'aberta' check (status in ('aberta','encerrada')),
+  criado_por uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.votos (
+  votacao_id uuid not null references public.votacoes on delete cascade,
+  membro_id uuid not null default auth.uid() references public.membros on delete cascade,
+  escola_id uuid not null default public.minha_escola(),
+  opcao text not null,
+  em timestamptz not null default now(),
+  primary key (votacao_id, membro_id)
+);
+
+create or replace function public.votar(p_votacao uuid, p_opcao text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v votacoes;
+begin
+  select * into v from votacoes where id = p_votacao and escola_id = minha_escola();
+  if v.id is null then raise exception 'Votação não encontrada'; end if;
+  if v.status <> 'aberta' or (v.fecha_em is not null and v.fecha_em < now()) then raise exception 'Votação encerrada'; end if;
+  if not (p_opcao = any(v.opcoes)) then raise exception 'Opção inválida'; end if;
+  if not exists (select 1 from membros where id = auth.uid() and ativo) then raise exception 'Só membros do grêmio votam'; end if;
+  if not v.para_todos and not (meu_setor() = any(v.destino_setores)) then raise exception 'Você não participa desta votação'; end if;
+  insert into votos (votacao_id, membro_id, escola_id, opcao) values (v.id, auth.uid(), v.escola_id, p_opcao)
+  on conflict (votacao_id, membro_id) do update set opcao = excluded.opcao, em = now();
+end $$;
+
+create or replace function public.resultado_votacao(p_votacao uuid) returns json
+language plpgsql stable security definer set search_path = public as $$
+declare v votacoes;
+begin
+  select * into v from votacoes where id = p_votacao and escola_id = minha_escola();
+  if v.id is null then raise exception 'Votação não encontrada'; end if;
+  return json_build_object(
+    'total', (select count(*) from votos where votacao_id = v.id),
+    'eleitores', (select count(*) from membros m left join cargos c on c.id = m.cargo_id where m.escola_id = v.escola_id and m.ativo
+                    and (v.para_todos or c.setor = any(v.destino_setores))),
+    'contagem', (select coalesce(json_object_agg(opcao, n), '{}'::json) from (select opcao, count(*) n from votos where votacao_id = v.id group by opcao) x),
+    'meu_voto', (select opcao from votos where votacao_id = v.id and membro_id = auth.uid()),
+    'nominal', case when v.secreta then null else
+      (select coalesce(json_agg(json_build_object('nome', m.nome, 'opcao', o.opcao) order by m.nome), '[]'::json)
+         from votos o join membros m on m.id = o.membro_id where o.votacao_id = v.id) end);
+end $$;
+
+-- ===== Regras de acesso v4 =====
+do $$ declare t text; begin
+  foreach t in array array['os_historico','manut_planos','pontos_acesso','acessos','fichas_medicas','fichas_acessos','pautas','votacoes','votos','ficha_links'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute (select coalesce(string_agg(format('drop policy if exists %I on public.%I;', policyname, t), ' '), 'select 1')
+               from pg_policies where schemaname = 'public' and tablename = t);
+  end loop;
+end $$;
+
+drop policy if exists editar on public.ordens_servico;
+drop policy if exists apagar on public.ordens_servico;
+create policy editar on public.ordens_servico for update using (escola_id = minha_escola() and status not in ('concluida','cancelada')
+  and (tenho_perm('manutencao') or responsavel = auth.uid() or solicitante = auth.uid() or sou_adm_escola()))
+  with check (escola_id = minha_escola() and status not in ('concluida'));
+create policy apagar on public.ordens_servico for delete using (escola_id = minha_escola() and status in ('aberta','aguardando_aprovacao','reaberta','cancelada')
+  and (tenho_perm('manutencao') or solicitante = auth.uid() or sou_adm_escola()));
+create policy ler on public.os_historico for select using (escola_id = minha_escola());
+
+create policy ler on public.manut_planos for select using (escola_id = minha_escola());
+create policy gerir on public.manut_planos for all using (escola_id = minha_escola() and (tenho_perm('manutencao') or tenho_perm('patrimonio') or sou_adm_escola()))
+  with check (escola_id = minha_escola() and (tenho_perm('manutencao') or tenho_perm('patrimonio') or sou_adm_escola()));
+
+create policy ler on public.pontos_acesso for select using (escola_id = minha_escola());
+create policy gerir on public.pontos_acesso for all using (escola_id = minha_escola() and (tenho_perm('portaria') or sou_adm_escola()))
+  with check (escola_id = minha_escola() and (tenho_perm('portaria') or sou_adm_escola()));
+create policy ler on public.acessos for select using (escola_id = minha_escola() and (tenho_perm('portaria') or tenho_perm('ver_todas_salas') or sou_adm_escola()));
+
+create policy ler on public.fichas_acessos for select using (escola_id = minha_escola() and (tenho_perm('ficha_medica') or sou_adm_escola()));
+-- fichas_medicas: sem política de leitura direta; só pelas funções ver_ficha / salvar_ficha
+
+create policy ler on public.pautas for select using (escola_id = minha_escola());
+create policy propor on public.pautas for insert with check (escola_id = minha_escola() and proposto_por = auth.uid());
+create policy gerir on public.pautas for update using (escola_id = minha_escola() and (tenho_perm('reunioes') or proposto_por = auth.uid()))
+  with check (escola_id = minha_escola());
+create policy apagar on public.pautas for delete using (escola_id = minha_escola() and (tenho_perm('reunioes') or (proposto_por = auth.uid() and status = 'proposta')));
+
+create policy ler on public.votacoes for select using (escola_id = minha_escola());
+create policy criar on public.votacoes for insert with check (escola_id = minha_escola() and criado_por = auth.uid() and (tenho_perm('reunioes') or sou_adm_escola()));
+create policy gerir on public.votacoes for update using (escola_id = minha_escola() and (criado_por = auth.uid() or tenho_perm('reunioes'))) with check (escola_id = minha_escola());
+create policy apagar on public.votacoes for delete using (escola_id = minha_escola() and criado_por = auth.uid());
+create policy ler on public.votos for select using (membro_id = auth.uid());
+
+-- novas permissões nos cargos padrão
+update public.cargos c set permissoes = array(select distinct unnest(c.permissoes || x.novas))
+from (values ('Presidente', '{ficha_medica}'::text[]), ('Secretário(a)-Geral', '{ficha_medica}'::text[]),
+             ('Diretor(a) Social', '{ficha_medica}'::text[]), ('Diretor(a) de Esportes e Lazer', '{ficha_medica,portaria}'::text[])) x(nome, novas)
+where c.nome = x.nome and not (c.permissoes @> x.novas);
+
+grant execute on function public.ficha_portal(text) to anon;
+grant execute on function public.salvar_ficha_portal(text, jsonb) to anon;
 
 -- ---------------------------------------------------------------------
 -- 15. PERMISSÕES DE EXECUÇÃO
