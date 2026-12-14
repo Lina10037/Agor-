@@ -782,16 +782,48 @@ begin
   end if;
   insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
     raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
-    confirmation_token, recovery_token, email_change_token_new, email_change)
+    confirmation_token, recovery_token, email_change_token_new, email_change,
+    email_change_token_current, phone_change, phone_change_token, reauthentication_token, is_sso_user, is_anonymous)
   values ('00000000-0000-0000-0000-000000000000', uid, 'authenticated', 'authenticated', p_email,
     extensions.crypt(p_senha, extensions.gen_salt('bf')), now(),
-    '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', '');
+    '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', '',
+    '', '', '', '', false, false);
   insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
   values (gen_random_uuid(), uid, uid::text,
     jsonb_build_object('sub', uid::text, 'email', p_email, 'email_verified', true), 'email', now(), now(), now());
   return uid;
 end $$;
 revoke execute on function public._criar_usuario_auth(text, text) from public, anon, authenticated;
+
+-- Conserta contas criadas antes (campos vazios que impedem o login)
+do $$ begin
+  update auth.users set confirmation_token = coalesce(confirmation_token, ''), recovery_token = coalesce(recovery_token, ''),
+    email_change_token_new = coalesce(email_change_token_new, ''), email_change = coalesce(email_change, ''),
+    email_change_token_current = coalesce(email_change_token_current, ''), phone_change = coalesce(phone_change, ''),
+    phone_change_token = coalesce(phone_change_token, ''), reauthentication_token = coalesce(reauthentication_token, ''),
+    email_confirmed_at = coalesce(email_confirmed_at, now())
+  where email like '%agore.local';
+exception when others then null; end $$;
+
+-- Teste rápido: no SQL Editor rode  select diagnostico_agore();
+create or replace function public.diagnostico_agore() returns text
+language plpgsql security definer set search_path = public, extensions as $$
+declare r text := '';
+begin
+  begin
+    perform _criar_usuario_auth('diagnostico.teste@agore.local', 'Teste12345');
+    delete from auth.identities where user_id in (select id from auth.users where email = 'diagnostico.teste@agore.local');
+    delete from auth.users where email = 'diagnostico.teste@agore.local';
+    r := 'OK: o banco consegue criar usuários.';
+  exception when others then
+    r := 'ERRO ao criar usuário: ' || sqlerrm;
+  end;
+  r := r || ' | Equipe Avaplix: ' || (select count(*) from platform_admins)::text
+         || ' | Escolas: ' || (select count(*) from escolas)::text
+         || ' | Membros: ' || (select count(*) from membros)::text;
+  return r;
+end $$;
+revoke execute on function public.diagnostico_agore() from public, anon, authenticated;
 
 -- ADM da escola (ou a Avaplix) cria um membro com login e senha
 drop function if exists public.criar_membro(uuid, text, text, text, uuid, text, uuid, text);
@@ -2288,6 +2320,9 @@ revoke execute on function public.limpar_mensagens_antigas(int) from anon;
 revoke execute on function public._criar_usuario_auth(text, text) from public, anon, authenticated;
 revoke execute on function public.criar_superadm(text, text) from public, anon, authenticated;
 grant execute on function public.ping() to anon;
+
+-- avisa a API do Supabase para enxergar as funções novas na hora
+notify pgrst, 'reload schema';
 
 -- =====================================================================
 --  FIM. Depois de rodar, siga o passo "Criar o Super ADM" do README.
