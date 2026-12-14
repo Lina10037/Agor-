@@ -39,6 +39,9 @@ const VIEWS = {
   faltas: () => import('./views/faltas.js'),
   os: () => import('./views/os.js'),
   pautas: () => import('./views/pautas.js'),
+  notificacoes: () => import('./views/notificacoes.js'),
+  ossuporte: () => import('./views/ossuporte.js'),
+  popups: () => import('./views/popups.js'),
 };
 
 const sempre = () => true;
@@ -61,8 +64,10 @@ export const NAV = [
   { grp: 'Avaplix', when: () => !!S.equipe && !S.tecnico, items: [
     ['empresa', 'Escolas e planos', 'school', () => eqPode('escolas') || eqPode('cobranca') || eqPode('acessar_escolas')],
     ['atendimento', 'Atendimento (tickets)', 'help', () => eqPode('suporte')],
+    ['ossuporte', 'O.S. de suporte', 'gear', () => eqPode('suporte') || eqPode('acessar_escolas')],
+    ['popups', 'Pop-ups e avisos', 'megaphone', () => eqPode('suporte') || eqPode('escolas')],
     ['equipe', 'Equipe e técnicos', 'shield', () => eqPode('equipe')]] },
-  { grp: 'Conta', when: sempre, items: [['suporte', 'Suporte', 'help', membro], ['perfil', 'Meu perfil', 'user']] },
+  { grp: 'Conta', when: sempre, items: [['notificacoes', 'Notificações', 'bell'], ['suporte', 'Suporte e sugestões', 'help', membro], ['perfil', 'Meu perfil', 'user']] },
 ];
 export function itensVisiveis() {
   return NAV.filter(g => g.when()).map(g => ({ ...g, items: g.items.filter(i => !i[3] || i[3]()) }));
@@ -83,8 +88,27 @@ function rotaInicial() {
   return 'perfil';
 }
 
+// contador de notificações e aviso de técnico presente (atualiza no máximo a cada 45 s)
+let ultimaChecagem = 0;
+async function checarAvisos(forcar = false) {
+  if (!shellEls || (!forcar && Date.now() - ultimaChecagem < 45000)) return;
+  ultimaChecagem = Date.now();
+  try {
+    const { count } = await sb.from('notificacoes').select('id', { count: 'exact', head: true }).eq('para', S.user.id).eq('lida', false);
+    const b = shellEls.sino.querySelector('.badge');
+    b.textContent = count > 9 ? '9+' : String(count || ''); b.style.display = count ? '' : 'none';
+    if (S.membro && !S.tecnico) {
+      const tecs = (await rpc('tecnicos_presentes')) || [];
+      clear(shellEls.presenca, tecs.map(t => h('div', { class: 'tecnico-bar' },
+        h('span', {}, '🛠 ', h('b', {}, t.nome), ` (técnico Avaplix) está acessando o sistema da escola agora${t.os ? ` — O.S. de suporte nº ${t.os}: ${t.titulo}` : ''}.`))));
+    }
+  } catch { /* silencioso */ }
+}
+export const atualizarSino = () => checarAvisos(true);
+
 async function render() {
   if (!shellEls) return;
+  checarAvisos();
   const { nome, args } = rotaAtual();
   if (typeof limparView === 'function') { try { limparView(); } catch { } }
   limparView = null;
@@ -124,7 +148,10 @@ function montarShell() {
       h('div', { class: 'small muted', style: { padding: '0 .6rem .5rem' } }, quem),
       h('a', { href: '#', onclick: e => { e.preventDefault(); sair(); } }, icon('out'), 'Sair')));
   const title = h('div', { class: 'title' }, 'Agorê', h('div', { class: 'sub' }, nomeEscola));
-  const top = h('header', { class: 'topbar' }, h('div', { class: 'logo' }, 'A'), title);
+  const sino = h('a', { href: '#/notificacoes', class: 'btn ghost sm', style: { position: 'relative' }, 'aria-label': 'Notificações' }, icon('bell'),
+    h('span', { class: 'badge bad', style: { position: 'absolute', top: '-2px', right: '-4px', padding: '0 .35rem', display: 'none' } }, ''));
+  const top = h('header', { class: 'topbar' }, h('div', { class: 'logo' }, 'A'), title, sino);
+  const presenca = h('div');
   const content = h('main', { class: 'content' });
   const faixa = S.tecnico ? h('div', { class: 'tecnico-bar' },
     h('span', {}, '🛠 Modo técnico Avaplix — ', h('b', {}, nomeEscola)),
@@ -137,8 +164,8 @@ function montarShell() {
       .filter(([r]) => r === 'menu' || itensVisiveis().some(g => g.items.some(i => i[0] === r)));
   const bottom = h('nav', { class: 'bottomnav', style: { gridTemplateColumns: `repeat(${bottomItems.length},1fr)` } },
     bottomItems.map(([r, l, ic]) => h('a', { href: '#/' + r, 'data-rota': r }, icon(ic), l)));
-  clear(root, h('div', { class: 'shell' }, side, h('div', {}, faixa, top, content)), bottom);
-  shellEls = { content, title };
+  clear(root, h('div', { class: 'shell' }, side, h('div', {}, faixa, presenca, top, content)), bottom);
+  shellEls = { content, title, sino, presenca };
 }
 
 export async function sair() {
@@ -229,6 +256,8 @@ async function iniciarSessao() {
 function entrarNoApp() {
   montarShell();
   render();
+  checarAvisos(true);
+  import('./lib/popups.js').then(m => m.mostrarPopups());
 }
 
 export async function recarregarSessao() {

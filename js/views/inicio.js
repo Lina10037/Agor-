@@ -4,7 +4,7 @@ import { S, pode, ehAdm, atualizarPermissoes } from '../lib/state.js';
 
 export function etapasQueEuDecido() {
   const st = [];
-  if (pode('almoxarifado')) st.push('pendente_almox');
+  if (pode('almoxarifado')) st.push('pendente_almox', 'parcial');
   if (pode('aprovar_presidencia')) st.push('pendente_presidencia');
   if (pode('aprovar_financeiro')) st.push('pendente_financeiro');
   if (ehAdm()) st.push('pendente_escola');

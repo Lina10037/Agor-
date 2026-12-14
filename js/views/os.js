@@ -21,6 +21,7 @@ const totalItens = itens => itens.reduce((s, i) => s + Number(i.qtd || 0) * Numb
 export default async function render(el, args, aba = 'manutencao', filtroSt = 'abertas') {
   if (args?.[0] === 'nova') return formulario(el, null, args[1] === 'interna' ? 'interna' : 'manutencao', args[1] === 'patrimonio' ? args[2] : null);
   if (args?.[0] === 'planos') return planos(el);
+  if (args?.[0] === 'cadastros') return cadastros(el);
   if (args?.[0]) return formulario(el, args[0]);
   const [lista, membros] = await Promise.all([
     q(sb.from('ordens_servico').select('id,numero,tipo,alvo,alvo_desc,titulo,status,prioridade,setor,responsavel,prazo,created_at,itens,deslocamento,desconto,execucao').order('numero', { ascending: false }).limit(500)),
@@ -40,7 +41,8 @@ export default async function render(el, args, aba = 'manutencao', filtroSt = 'a
     h('div', { class: 'head' }, h('h1', {}, 'Ordens de serviço'), h('div', { class: 'row' },
       btn('O.S. de manutenção', () => { location.hash = '#/os/nova/manutencao'; }, 'primary', 'gear'),
       btn('O.S. interna', () => { location.hash = '#/os/nova/interna'; }, '', 'task'),
-      btn('Preventiva', () => { location.hash = '#/os/planos'; }, '', 'cal'))),
+      btn('Preventiva', () => { location.hash = '#/os/planos'; }, '', 'cal'),
+      btn('Cadastros', () => { location.hash = '#/os/cadastros'; }, '', 'db'))),
     h('div', { class: 'row', style: { marginBottom: '.8rem' } }, busca, btn('Localizar', ir, '', 'help'),
       h('select', { style: { width: 'auto' }, onchange: e => render(el, [], aba, e.target.value) },
         [['abertas', 'Em aberto'], ['todas', 'Todas'], ...Object.entries(ST).map(([k, [l]]) => [k, l])].map(([k, l]) => h('option', { value: k, selected: k === filtroSt }, l)))),
@@ -58,7 +60,7 @@ export default async function render(el, args, aba = 'manutencao', filtroSt = 'a
 
 // ---------- formulário completo (abrir, ver, editar) ----------
 async function formulario(el, id, tipoNovo = 'manutencao', bemId = null) {
-  const [o0, membros, bens, espacos, ferramentas, setores, hist] = await Promise.all([
+  const [o0, membros, bens, espacos, ferramentas, setores, hist, cat] = await Promise.all([
     id ? q(sb.from('ordens_servico').select('*').eq('id', id).maybeSingle()) : null,
     membrosDaEscola(),
     q(sb.from('bens').select('id,nome,plaqueta,local,medida_atual,unidade_medida').neq('estado', 'baixado').order('nome')),
@@ -66,7 +68,12 @@ async function formulario(el, id, tipoNovo = 'manutencao', bemId = null) {
     q(sb.from('itens').select('id,nome').in('categoria', ['ferramenta', 'patrimonio']).order('nome')),
     rpc('setores_da_escola'),
     id ? q(sb.from('os_historico').select('*').eq('os_id', id).order('em', { ascending: false })) : [],
+    q(sb.from('catalogo').select('*').eq('ativo', true).order('nome')),
   ]);
+  const grupos = cat.filter(c => c.tipo === 'grupo_defeito').map(c => c.nome);
+  const GRUPOS = grupos.length ? grupos : GRUPOS_DEFEITO;
+  const dlSol = h('datalist', { id: 'dl-sol' }, cat.filter(c => c.tipo === 'solucao').map(c => h('option', { value: c.nome })));
+  const dlDef = g => { const id2 = 'dl-def-' + (g || '').replace(/\W/g, ''); return { id: id2, el: h('datalist', { id: id2 }, cat.filter(c => c.tipo === 'defeito' && (!c.grupo || c.grupo === g)).map(c => h('option', { value: c.nome }))) }; };
   if (id && !o0) return clear(el, empty('O.S. não encontrada.'));
   const o = o0 || { tipo: tipoNovo, status: 'aberta', alvo: bemId ? 'patrimonio' : 'outro', bem_id: bemId, prioridade: 'normal', execucao: 'interna',
     origem: 'solicitacao', setor: S.cargo?.setor || null, defeitos: [], itens: [], deslocamento: 0, desconto: 0, aberta_em: new Date().toISOString() };
@@ -88,12 +95,13 @@ async function formulario(el, id, tipoNovo = 'manutencao', bemId = null) {
   const desenharDef = () => clear(gradeDef,
     defeitos.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'tbl' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Grupo'), h('th', {}, 'Defeito encontrado'), h('th', {}, 'Solução'), ed ? h('th', {}) : null)),
-      h('tbody', {}, defeitos.map((d, i) => h('tr', {},
-        h('td', {}, h('select', { disabled: !ed, onchange: e => { d.grupo = e.target.value; } }, GRUPOS_DEFEITO.map(g => h('option', { selected: g === d.grupo }, g)))),
-        h('td', {}, h('input', { disabled: !ed, value: d.defeito || '', oninput: e => { d.defeito = e.target.value; } })),
-        h('td', {}, h('input', { disabled: !ed, value: d.solucao || '', placeholder: 'preencha quando souber', oninput: e => { d.solucao = e.target.value; } })),
-        ed ? h('td', {}, h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { defeitos.splice(i, 1); desenharDef(); } }, '×')) : null))))) : h('p', { class: 'muted small' }, 'Nenhum defeito lançado.'),
-    ed ? btn('Adicionar defeito', () => { defeitos.push({ grupo: GRUPOS_DEFEITO[0], defeito: '', solucao: '' }); desenharDef(); }, 'sm', 'plus') : null);
+      h('tbody', {}, defeitos.map((d, i) => { const dl = dlDef(d.grupo); return h('tr', {},
+        h('td', {}, h('select', { disabled: !ed, onchange: e => { d.grupo = e.target.value; desenharDef(); } }, [...new Set([...GRUPOS, d.grupo].filter(Boolean))].map(g => h('option', { selected: g === d.grupo }, g)))),
+        h('td', {}, dl.el, h('input', { disabled: !ed, list: dl.id, value: d.defeito || '', placeholder: 'escolha ou escreva', oninput: e => { d.defeito = e.target.value; } })),
+        h('td', {}, h('input', { disabled: !ed, list: 'dl-sol', value: d.solucao || '', placeholder: 'preencha quando souber', oninput: e => { d.solucao = e.target.value; } })),
+        ed ? h('td', {}, h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { defeitos.splice(i, 1); desenharDef(); } }, '×')) : null); })))) : h('p', { class: 'muted small' }, 'Nenhum defeito lançado.'),
+    dlSol,
+    ed ? btn('Adicionar defeito', () => { defeitos.push({ grupo: GRUPOS[0], defeito: '', solucao: '' }); desenharDef(); }, 'sm', 'plus') : null);
   const totais = h('div', { class: 'card', style: { background: 'var(--bg)' } });
   const desenharTotais = () => {
     const prod = totalItens(itens.filter(i => i.tipo === 'produto')), serv = totalItens(itens.filter(i => i.tipo !== 'produto'));
@@ -120,7 +128,15 @@ async function formulario(el, id, tipoNovo = 'manutencao', bemId = null) {
           h('td', {}, h('input', { disabled: !ed, type: 'number', step: '0.01', value: it.valor ?? 0, style: { width: '110px' }, oninput: e => { it.valor = Number(e.target.value); upd(); } })),
           tot, ed ? h('td', {}, h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { itens.splice(i, 1); desenharItens(); } }, '×')) : null);
       })))) : h('p', { class: 'muted small' }, 'Nenhum produto ou serviço lançado.'),
-    ed ? h('div', { class: 'row' }, btn('Produto/material', () => { itens.push({ tipo: 'produto', descricao: '', qtd: 1, valor: 0 }); desenharItens(); }, 'sm', 'plus'),
+    ed ? h('div', { class: 'row' }, cat.some(c => ['produto', 'servico'].includes(c.tipo)) ? btn('Do catálogo', async () => {
+      const opts = cat.filter(c => ['produto', 'servico'].includes(c.tipo));
+      const v = await formModal('Adicionar do catálogo', [{ name: 'c', label: 'Produto ou serviço', type: 'select', required: true,
+        options: opts.map(c => ({ value: c.id, label: `${c.tipo === 'produto' ? 'Produto' : 'Serviço'}: ${c.nome}${c.valor ? ' — ' + money(c.valor) : ''}` })) },
+        { name: 'qtd', label: 'Quantidade', type: 'number', step: '0.01', value: 1, required: true }], {}, { okLabel: 'Adicionar' });
+      if (!v) return; const c = opts.find(x => x.id === v.c);
+      itens.push({ tipo: c.tipo, descricao: c.nome + (c.unidade ? ` (${c.unidade})` : ''), qtd: v.qtd, valor: Number(c.valor || 0) }); desenharItens();
+    }, 'sm primary', 'db') : null,
+      btn('Produto/material', () => { itens.push({ tipo: 'produto', descricao: '', qtd: 1, valor: 0 }); desenharItens(); }, 'sm', 'plus'),
       btn('Serviço', () => { itens.push({ tipo: 'servico', descricao: '', qtd: 1, valor: 0 }); desenharItens(); }, 'sm', 'plus')) : null); desenharTotais(); };
 
   // campos
@@ -352,4 +368,38 @@ async function planos(el) {
       { label: '', render: p => { const os = abertas.find(x => x.plano_id === p.id);
         return os ? h('a', { href: '#/os/' + os.id, onclick: e => e.stopPropagation() }, `O.S. nº ${os.numero}`) : p.ativo && g ? btn('Gerar O.S.', ev => { ev.stopPropagation(); gerarOS(p); }, 'sm primary') : null; } },
     ], lista, g ? editar : null)));
+}
+
+// ---------- cadastros: grupos de defeito, defeitos, soluções, produtos e serviços pré-definidos ----------
+const TIPOS_CAT = { grupo_defeito: 'Grupos de defeito', defeito: 'Defeitos', solucao: 'Soluções', produto: 'Produtos / materiais', servico: 'Serviços' };
+async function cadastros(el, aba = 'grupo_defeito') {
+  const lista = await q(sb.from('catalogo').select('*').eq('tipo', aba).order('grupo', { nullsFirst: true }).order('nome'));
+  const grupos = aba === 'defeito' ? await q(sb.from('catalogo').select('nome').eq('tipo', 'grupo_defeito').order('nome')) : [];
+  const g = pode('manutencao') || pode('almoxarifado') || ehAdm();
+  const editar = async c => {
+    const v = await formModal(c ? 'Editar' : 'Novo — ' + TIPOS_CAT[aba], [
+      { name: 'nome', label: 'Nome', required: true },
+      aba === 'defeito' ? { name: 'grupo', label: 'Grupo de defeito', type: 'select', options: (grupos.length ? grupos.map(x => x.nome) : GRUPOS_DEFEITO).map(x => ({ value: x, label: x })) } : null,
+      ['produto', 'servico'].includes(aba) ? { name: 'valor', label: 'Valor padrão (R$)', type: 'money' } : null,
+      aba === 'produto' ? { name: 'unidade', label: 'Unidade', placeholder: 'un, m, kg, litro…' } : null,
+      { name: 'ativo', label: 'Ativo', type: 'checkbox', value: true },
+    ].filter(Boolean), c || { ativo: true });
+    if (!v) return;
+    try { if (c) await q(sb.from('catalogo').update(v).eq('id', c.id)); else await q(sb.from('catalogo').insert({ ...v, tipo: aba })); cadastros(el, aba); } catch (e) { erro(e); }
+  };
+  const padrao = async () => {
+    try { await q(sb.from('catalogo').insert(GRUPOS_DEFEITO.map(nome => ({ tipo: 'grupo_defeito', nome })))); toast('Grupos padrão cadastrados', 'ok'); cadastros(el, aba); } catch (e) { erro(e); }
+  };
+  clear(el,
+    h('a', { href: '#/os', class: 'small' }, '‹ Ordens de serviço'),
+    h('div', { class: 'head' }, h('h1', {}, 'Cadastros das O.S.'), g ? btn('Novo', () => editar(null), 'primary', 'plus') : null),
+    h('p', { class: 'small muted' }, 'O que for cadastrado aqui aparece como opção pronta na O.S. (grupos e defeitos na aba Defeitos; produtos e serviços com valor em "Do catálogo").'),
+    tabs(Object.entries(TIPOS_CAT), aba, k => cadastros(el, k)),
+    aba === 'grupo_defeito' && !lista.length && g ? h('div', { class: 'card' }, h('p', {}, 'Nenhum grupo cadastrado. Quer começar com os grupos padrão?'), btn('Usar grupos padrão', padrao, 'sm')) : null,
+    h('div', { class: 'card' }, table([
+      { label: 'Nome', key: 'nome' },
+      aba === 'defeito' ? { label: 'Grupo', render: c => c.grupo || '—' } : null,
+      ['produto', 'servico'].includes(aba) ? { label: 'Valor', num: true, render: c => c.valor ? money(c.valor) + (c.unidade ? ' / ' + c.unidade : '') : '—' } : null,
+      { label: '', render: c => c.ativo ? badge('ativo', 'ok') : badge('inativo') },
+    ].filter(Boolean), lista, g ? editar : null)));
 }

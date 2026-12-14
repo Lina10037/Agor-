@@ -1,12 +1,12 @@
-import { h, clear, dt, num, empty, erro, toast, formModal, btn, icon, badge, tabs, table } from '../lib/ui.js';
-import { sb, q } from '../lib/supa.js';
-import { S, pode, membrosDaEscola, nomeMembro } from '../lib/state.js';
+import { h, clear, dt, num, empty, erro, toast, formModal, modal, btn, icon, badge, tabs, table } from '../lib/ui.js';
+import { sb, q, rpc } from '../lib/supa.js';
+import { S, pode, SETORES, membrosDaEscola, nomeMembro } from '../lib/state.js';
 
 export default async function (el) {
   const corpo = h('div');
-  const abrir = k => ({ itens, emprestimos, movimentos }[k])(corpo).catch(e => clear(corpo, h('p', {}, e.message)));
+  const abrir = k => ({ itens, ferramentas, emprestimos, movimentos }[k])(corpo).catch(e => clear(corpo, h('p', {}, e.message)));
   clear(el, h('div', { class: 'head' }, h('h1', {}, 'Almoxarifado')),
-    tabs([['itens', 'Itens'], ['emprestimos', 'Empréstimos'], ['movimentos', 'Movimentações']], 'itens', abrir), corpo);
+    tabs([['itens', 'Itens e estoque'], ['ferramentas', 'Controle de ferramentas'], ['emprestimos', 'Empréstimos'], ['movimentos', 'Movimentações']], 'itens', abrir), corpo);
   await abrir('itens');
 }
 
@@ -137,4 +137,80 @@ async function movimentos(el) {
     { label: 'Quem pediu', render: m => m.requisicao_id && req(m.requisicao_id) ? nomeMembro(membros, req(m.requisicao_id).solicitante) : '—' },
     { label: 'Registrado por', render: m => nomeMembro(membros, m.por) },
   ], lista)));
+}
+
+// ---------- controle de ferramentas: tudo que sai num controle volta junto ----------
+async function ferramentas(el, filtro = 'em_uso') {
+  const [lista, tools, membros, setores] = await Promise.all([
+    q(sb.from('controles_ferramentas').select('*').order('numero', { ascending: false }).limit(300)),
+    q(sb.from('itens').select('id,nome,quantidade,unidade,estado').eq('categoria', 'ferramenta').order('nome')),
+    membrosDaEscola(), rpc('setores_da_escola')]);
+  const g = pode('ferramentas') || pode('almoxarifado');
+  const emUso = {};
+  lista.filter(c => c.status === 'em_uso').forEach(c => c.itens.forEach(i => { emUso[i.item_id] = (emUso[i.item_id] || 0) + Number(i.qtd || 1); }));
+  const entregar = async () => {
+    if (!tools.length) return toast('Cadastre itens do tipo "Ferramenta" na aba Itens e estoque.', 'bad');
+    const membroSel = h('select', {}, h('option', { value: '' }, '— pessoa de fora (digite o nome) —'), membros.map(m => h('option', { value: m.id }, m.nome)));
+    const nome = h('input', { placeholder: 'Nome de quem leva (se não for membro)' });
+    const setor = h('select', {}, h('option', { value: '' }, '—'), setores.map(x => h('option', { value: x.setor, selected: x.setor === S.cargo?.setor }, x.nome)));
+    const linhas = h('div', { class: 'stack' });
+    const add = () => {
+      const ln = h('div', { class: 'row', 'data-l': '1' },
+        h('select', { class: 'grow' }, tools.map(t => h('option', { value: t.id }, `${t.nome} (livres: ${num(Number(t.quantidade) - (emUso[t.id] || 0))})`))),
+        h('input', { type: 'number', min: 1, step: 1, value: 1, style: { width: '80px' } }),
+        h('button', { class: 'btn sm ghost', type: 'button', onclick: () => ln.remove() }, '×'));
+      linhas.append(ln);
+    };
+    add();
+    const conserto = h('input', { type: 'checkbox' });
+    const obs = h('textarea', { style: { minHeight: '70px' } });
+    const ok = await modal('Entregar ferramentas', h('div', {},
+      h('div', { class: 'grid c2' }, h('label', { class: 'f' }, h('span', {}, 'Funcionário / membro'), membroSel), h('label', { class: 'f' }, h('span', {}, 'Ou nome'), nome)),
+      h('label', { class: 'f' }, h('span', {}, 'Setor'), setor),
+      h('div', { class: 'small muted' }, 'Ferramentas'), linhas, h('button', { class: 'btn sm', type: 'button', style: { margin: '.5rem 0 1rem' }, onclick: add }, '+ ferramenta'),
+      h('label', { class: 'chk' }, conserto, 'Saiu para conserto'),
+      h('label', { class: 'f' }, h('span', {}, 'Observação'), obs),
+      h('p', { class: 'small', style: { fontWeight: 700 } }, 'Todas as ferramentas entregues neste controle deverão ser devolvidas juntas.')),
+      { wide: true, actions: [{ label: 'Cancelar', value: false }, { label: 'Gravar entrega', cls: 'primary', value: true }] });
+    if (!ok) return;
+    const itensSel = [...linhas.querySelectorAll('[data-l]')].map(ln => { const id = ln.querySelector('select').value; return { item_id: id, nome: tools.find(t => t.id === id)?.nome, qtd: Number(ln.querySelector('input').value || 1) }; });
+    const pessoa = membroSel.value ? nomeMembro(membros, membroSel.value) : nome.value.trim();
+    if (!pessoa) return toast('Informe quem está levando.', 'bad');
+    if (!itensSel.length) return toast('Escolha pelo menos uma ferramenta.', 'bad');
+    try {
+      const c = await q(sb.from('controles_ferramentas').insert({ membro_id: membroSel.value || null, pessoa_nome: pessoa, setor: setor.value || null, itens: itensSel, conserto: conserto.checked, obs_entrega: obs.value || null }).select().single());
+      toast(`Controle nº ${c.numero} gravado`, 'ok'); ferramentas(el, filtro);
+    } catch (e) { erro(e); }
+  };
+  const devolver = async c => {
+    const v = await formModal(`Retorno do controle nº ${c.numero}`, [
+      { name: 'estado', label: 'Ferramentas voltaram', type: 'select', required: true, options: [{ value: 'bom', label: 'Em bom estado' }, { value: 'danificada', label: 'Danificada' }] },
+      { name: 'obs', label: 'Observação', type: 'textarea' },
+    ], { estado: 'bom' }, { okLabel: 'Gravar retorno' });
+    if (!v) return;
+    try {
+      await rpc('devolver_ferramentas', { p_id: c.id, p_estado: v.estado, p_obs: v.obs });
+      if (v.estado === 'danificada') toast('Retorno gravado. Abra uma O.S. de manutenção para a ferramenta danificada.', 'bad'); else toast('Retorno gravado', 'ok');
+      ferramentas(el, filtro);
+    } catch (e) { erro(e); }
+  };
+  const busca = h('input', { type: 'number', placeholder: 'Nº do controle', style: { maxWidth: '150px' }, onkeydown: e => { if (e.key === 'Enter') { const c = lista.find(x => x.numero === Number(e.target.value)); if (c) ver(c); else toast('Controle não encontrado', 'bad'); } } });
+  const ver = c => modal(`Controle de ferramentas nº ${c.numero}`, h('table', { class: 'tbl' }, h('tbody', {},
+    [['Funcionário', c.pessoa_nome], ['Setor', SETORES[c.setor] || c.setor || '—'], ['Ferramentas', c.itens.map(i => `${i.qtd}× ${i.nome}`).join(', ')],
+      ['Entrega', `${dt(c.entrega_em, true)} · almoxarife ${nomeMembro(membros, c.entregue_por)}${c.conserto ? ' · saiu para conserto' : ''}`], ['Obs. entrega', c.obs_entrega || '—'],
+      ['Retorno', c.retorno_em ? `${dt(c.retorno_em, true)} · almoxarife ${nomeMembro(membros, c.recebido_por)}` : 'ainda em uso'],
+      ['Estado no retorno', c.estado_retorno === 'danificada' ? 'Danificada' : c.estado_retorno === 'bom' ? 'Em bom estado' : '—'], ['Obs. retorno', c.obs_retorno || '—']]
+      .map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v))))), { actions: [{ label: 'Fechar', value: true }] });
+  const mostrar = filtro === 'todos' ? lista : lista.filter(c => c.status === filtro);
+  clear(el,
+    h('div', { class: 'row', style: { marginBottom: '.8rem' } }, g ? btn('Entregar ferramentas', entregar, 'primary', 'plus') : null, busca,
+      h('select', { style: { width: 'auto' }, onchange: e => ferramentas(el, e.target.value) }, [['em_uso', 'Em uso'], ['devolvido', 'Devolvidos'], ['todos', 'Todos']].map(([k, l]) => h('option', { value: k, selected: k === filtro }, l)))),
+    h('div', { class: 'card' }, table([
+      { label: 'Nº', render: c => h('b', {}, String(c.numero)) },
+      { label: 'Com quem', render: c => h('div', {}, c.pessoa_nome, h('div', { class: 'small muted' }, SETORES[c.setor] || '')) },
+      { label: 'Ferramentas', render: c => c.itens.map(i => `${i.qtd}× ${i.nome}`).join(', ') },
+      { label: 'Entrega', render: c => dt(c.entrega_em, true) + (c.conserto ? ' · conserto' : '') },
+      { label: '', render: c => c.status === 'em_uso' ? (g ? btn('Retorno', ev => { ev.stopPropagation(); devolver(c); }, 'sm ok') : badge('em uso', 'warn'))
+        : badge(c.estado_retorno === 'danificada' ? 'voltou danificada' : 'devolvido', c.estado_retorno === 'danificada' ? 'bad' : 'ok') },
+    ], mostrar, ver)));
 }

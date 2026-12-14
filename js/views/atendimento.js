@@ -38,7 +38,8 @@ async function detalhe(el, id) {
     q(sb.from('platform_admins').select('user_id,nome,ativo').eq('ativo', true).order('nome')),
   ]);
   if (!ch) return clear(el, empty('Ticket não encontrado.'));
-  const esc = await q(sb.from('escolas').select('id,nome,codigo,responsavel,telefone').eq('id', ch.escola_id).single());
+  const [esc, oss] = await Promise.all([q(sb.from('escolas').select('id,nome,codigo,responsavel,telefone').eq('id', ch.escola_id).single()),
+    q(sb.from('os_suporte').select('numero,status,titulo').eq('chamado_id', id))]);
   const atualizar = async dados => {
     try { await q(sb.from('chamados').update({ ...dados, updated_at: new Date().toISOString() }).eq('id', id)); Object.assign(ch, dados); toast('Ticket atualizado', 'ok'); }
     catch (e) { erro(e); }
@@ -56,6 +57,9 @@ async function detalhe(el, id) {
       h('label', {}, h('span', { class: 'small muted' }, 'Prioridade '), sel(Object.entries(PRIORIDADE).map(([k, [l]]) => [k, l]), ch.prioridade, 'prioridade')),
       h('label', {}, h('span', { class: 'small muted' }, 'Responsável '), sel([['', 'Ninguém'], ...equipe.map(x => [x.user_id, x.nome])], ch.atribuido_a, 'atribuido_a')),
       ch.atribuido_a !== S.user.id ? h('button', { class: 'btn sm', onclick: async () => { await atualizar({ atribuido_a: S.user.id, status: 'em_atendimento' }); detalhe(el, id); } }, 'Pegar para mim') : null),
+    h('div', { class: 'card row' }, oss.length ? oss.map(o => badge(`O.S. nº ${o.numero} — ${o.status}`, o.status === 'concluida' ? 'ok' : 'warn')) : h('span', { class: 'small muted' }, 'Sem O.S. de suporte.'),
+      h('button', { class: 'btn sm', onclick: async () => { const { novaOSSuporte } = await import('./ossuporte.js'); if (await novaOSSuporte(ch.escola_id, ch.id, { titulo: ch.assunto, descricao: ch.texto, tipo: ch.tipo === 'problema' ? 'defeito' : 'duvida' })) detalhe(el, id); } }, 'Abrir O.S. de suporte'),
+      h('a', { class: 'btn sm', href: '#/ossuporte' }, 'Ver O.S.')),
     h('div', { class: 'card' }, corpo));
   await conversa(corpo, ch, { equipe: true });
 }

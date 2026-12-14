@@ -32,7 +32,7 @@ export const SETORES = {
 export const PERMISSOES = {
   ver_todas_salas: 'Ver todas as salas', aprovar_presidencia: 'Aprovar requisições (Presidência)',
   aprovar_financeiro: 'Aprovar compras (Financeiro)', caixa: 'Lançar no caixa', pdv: 'Usar o PDV',
-  almoxarifado: 'Gerir almoxarifado', atas: 'Escrever atas', aprovar_atas: 'Aprovar atas', avisos: 'Publicar avisos',
+  almoxarifado: 'Gerir almoxarifado', ferramentas: 'Controle de ferramentas', atas: 'Escrever atas', aprovar_atas: 'Aprovar atas', avisos: 'Publicar avisos',
   reunioes: 'Convocar reuniões', demandas: 'Responder demandas', esportes: 'Gerir esportes', eventos: 'Gerir eventos',
   campanhas: 'Gerir campanhas', pix: 'Cadastrar chave Pix',
   patrimonio: 'Gerir patrimônio', manutencao: 'Gerir ordens de serviço', portaria: 'Portaria (confirmar presenças)',

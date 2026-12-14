@@ -623,7 +623,7 @@ begin
     (new.id, 'Secretário(a)-Geral', 'secretaria', 3, true, null, '{atas,aprovar_atas,avisos,reunioes,socios,portaria,faltas,ficha_medica}'),
     (new.id, '1º Secretário(a)', 'secretaria', 4, false, null, '{atas,avisos,socios,portaria}'),
     (new.id, '2º Secretário(a)', 'secretaria', 5, false, null, '{atas,avisos,socios,portaria}'),
-    (new.id, 'Tesoureiro(a)-Geral', 'tesouraria', 6, true, null, '{caixa,aprovar_financeiro,pdv,almoxarifado,campanhas,pix,patrimonio}'),
+    (new.id, 'Tesoureiro(a)-Geral', 'tesouraria', 6, true, null, '{caixa,aprovar_financeiro,pdv,almoxarifado,ferramentas,campanhas,pix,patrimonio}'),
     (new.id, '1º Tesoureiro(a)', 'tesouraria', 7, false, null, '{caixa,pdv,almoxarifado,patrimonio}'),
     (new.id, '2º Tesoureiro(a)', 'tesouraria', 8, false, null, '{caixa,pdv,almoxarifado,patrimonio}'),
     (new.id, 'Diretor(a) de Imprensa e Comunicação', 'imprensa', 10, true, null, '{avisos}'),
@@ -1021,13 +1021,8 @@ begin
   if r.status = 'pendente_almox' then
     if not tenho_perm('almoxarifado') then raise exception 'Só o almoxarifado decide esta etapa'; end if;
     if p_aprovar then
-      for x in select * from jsonb_array_elements(r.itens) loop
-        if x->>'item_id' is not null and x->>'item_id' <> '' then
-          insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id)
-          values (r.escola_id, (x->>'item_id')::uuid, 'saida', (x->>'qtd')::numeric, 'Requisição #' || r.numero, r.id);
-        end if;
-      end loop;
-      novo := 'entregue';
+      -- aprovar = atender tudo de uma vez
+      return atender_requisicao(p_id, array(select coalesce((it->>'qtd')::numeric, 0) from jsonb_array_elements(r.itens) it));
     end if;
   elsif r.status = 'pendente_presidencia' then
     if not tenho_perm('aprovar_presidencia') then raise exception 'Só a Presidência decide esta etapa'; end if;
@@ -1151,23 +1146,7 @@ begin
    where escola_id = minha_escola();
 end $$;
 
--- ADM cria uma diretoria nova (ex.: Tecnologia) com sala própria
-create or replace function public.criar_setor(p_setor text, p_nome text) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  if not sou_adm_escola() then raise exception 'Só o ADM da escola cria diretorias'; end if;
-  if p_setor !~ '^[a-z0-9_]{3,30}$' then raise exception 'Código do setor inválido'; end if;
-  if exists (select 1 from salas where escola_id = minha_escola() and setor = p_setor) then
-    raise exception 'Esse setor já existe';
-  end if;
-  insert into salas (escola_id, nome, tipo, setor, criado_por) values (minha_escola(), p_nome, 'setor', p_setor, null);
-end $$;
 
--- Setores existentes na escola (código + nome da sala)
-create or replace function public.setores_da_escola() returns table (setor text, nome text)
-language sql stable security definer set search_path = public as $$
-  select s.setor, s.nome from salas s where s.escola_id = minha_escola() and s.tipo = 'setor' order by s.nome;
-$$;
 
 -- Nomes de todas as salas da escola (para escolher o destino de uma transferência)
 create or replace function public.salas_da_escola() returns table (id uuid, nome text, tipo text)
@@ -2308,6 +2287,390 @@ where c.nome = x.nome and not (c.permissoes @> x.novas);
 
 grant execute on function public.ficha_portal(text) to anon;
 grant execute on function public.salvar_ficha_portal(text, jsonb) to anon;
+
+-- ---------------------------------------------------------------------
+-- 18. MÓDULOS v5: responsável com acesso total, responsáveis por área,
+--     catálogo de defeitos/produtos/serviços, requisição de material
+--     completa, controle de ferramentas, O.S. de suporte (técnico),
+--     notificações e pop-ups
+-- ---------------------------------------------------------------------
+
+-- ===== Responsáveis por área (almoxarifado, ferramentas, patrimônio, manutenção, portaria…) =====
+create table if not exists public.responsaveis_area (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  area text not null,
+  setor text,
+  membro_id uuid references public.membros on delete cascade,
+  check (setor is not null or membro_id is not null)
+);
+alter table public.membros add column if not exists matricula text;
+alter table public.salas add column if not exists atribuicoes text;
+
+-- O responsável da escola pode tudo no grêmio; o técnico em atendimento também (menos ficha médica).
+-- Quem foi designado responsável por uma área ganha a permissão daquela área.
+create or replace function public.tenho_perm(p text) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare esc uuid;
+begin
+  if exists (select 1 from membros where id = auth.uid() and ativo and papel = 'adm_escola') then return true; end if;
+  if escola_do_tecnico() is not null then return p <> 'ficha_medica'; end if;
+  if exists (select 1 from membros m join cargos c on c.id = m.cargo_id
+              where m.id = auth.uid() and m.ativo and p = any(c.permissoes)) then
+    return true;
+  end if;
+  if exists (
+    select 1 from membros m
+      join cargos c on c.id = m.cargo_id
+      join cargos tit on tit.id = c.substitui
+     where m.id = auth.uid() and m.ativo and p = any(tit.permissoes)
+       and exists (select 1 from membros t where t.cargo_id = tit.id and t.ativo and t.ausente)) then
+    return true;
+  end if;
+  esc := minha_escola();
+  return exists (select 1 from responsaveis_area r where r.escola_id = esc and r.area = p
+                   and (r.membro_id = auth.uid() or (r.setor is not null and r.setor = meu_setor())));
+end $$;
+
+create or replace function public.minhas_permissoes() returns text[]
+language plpgsql stable security definer set search_path = public as $$
+declare todas text[] := '{ver_todas_salas,aprovar_presidencia,aprovar_financeiro,caixa,pdv,almoxarifado,ferramentas,atas,aprovar_atas,avisos,reunioes,demandas,esportes,eventos,campanhas,pix,patrimonio,manutencao,portaria,socios,espacos,faltas,ficha_medica}';
+begin
+  return array(select x from unnest(todas) x where tenho_perm(x));
+end $$;
+
+-- ===== Catálogo (grupos de defeito, defeitos, soluções, produtos e serviços pré-definidos) =====
+create table if not exists public.catalogo (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  tipo text not null check (tipo in ('grupo_defeito','defeito','solucao','produto','servico')),
+  nome text not null,
+  grupo text,
+  valor numeric(12,2),
+  unidade text,
+  ativo boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- ===== Requisição de material completa (atendimento parcial, devolução, sucata, fechamento) =====
+alter table public.requisicoes add column if not exists os_id uuid references public.ordens_servico on delete set null;
+alter table public.requisicoes add column if not exists centro_custo text;
+alter table public.requisicoes add column if not exists motivo text;
+alter table public.requisicoes add column if not exists atendido_por uuid;
+alter table public.requisicoes add column if not exists fechada_em timestamptz;
+
+create or replace function public.atender_requisicao(p_id uuid, p_qtds numeric[]) returns text
+language plpgsql security definer set search_path = public as $$
+declare r requisicoes; novos jsonb := '[]'; x jsonb; i int := 0; q numeric; sol numeric; ate numeric; tudo boolean := true; st text;
+begin
+  if not tenho_perm('almoxarifado') then raise exception 'Só o almoxarifado atende requisições'; end if;
+  select * into r from requisicoes where id = p_id and escola_id = minha_escola() for update;
+  if r.id is null or r.tipo <> 'material' or r.status not in ('pendente_almox','parcial') then raise exception 'Requisição não está aguardando atendimento'; end if;
+  for x in select * from jsonb_array_elements(r.itens) loop
+    i := i + 1;
+    sol := coalesce((x->>'qtd')::numeric, 0); ate := coalesce((x->>'atendida')::numeric, 0);
+    q := least(greatest(coalesce(p_qtds[i], 0), 0), sol - ate);
+    if q > 0 and coalesce(x->>'item_id','') <> '' then
+      insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id)
+      values (r.escola_id, (x->>'item_id')::uuid, 'saida', q, 'Requisição #' || r.numero, r.id);
+      ate := ate + q;
+    end if;
+    if ate < sol then tudo := false; end if;
+    novos := novos || jsonb_build_array(x || jsonb_build_object('atendida', ate));
+  end loop;
+  st := case when tudo then 'entregue' else 'parcial' end;
+  update requisicoes set itens = novos, status = st, atendido_por = auth.uid() where id = r.id;
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao) values (r.escola_id, r.id, 'pendente_almox', case when tudo then 'atendida' else 'atendida parcialmente' end);
+  return st;
+end $$;
+
+create or replace function public.devolver_requisicao(p_id uuid, p_idx int, p_qtd numeric, p_sucata boolean default false) returns void
+language plpgsql security definer set search_path = public as $$
+declare r requisicoes; x jsonb; ate numeric; dev numeric;
+begin
+  if not tenho_perm('almoxarifado') then raise exception 'Só o almoxarifado registra devoluções'; end if;
+  select * into r from requisicoes where id = p_id and escola_id = minha_escola() for update;
+  if r.id is null then raise exception 'Requisição não encontrada'; end if;
+  x := r.itens -> (p_idx - 1);
+  ate := coalesce((x->>'atendida')::numeric, 0); dev := coalesce((x->>'devolvida')::numeric, 0);
+  if p_qtd <= 0 or p_qtd > ate - dev then raise exception 'Quantidade de devolução inválida (máximo %)', ate - dev; end if;
+  if not p_sucata and coalesce(x->>'item_id','') <> '' then
+    insert into movimentos (escola_id, item_id, tipo, quantidade, motivo, requisicao_id)
+    values (r.escola_id, (x->>'item_id')::uuid, 'entrada', p_qtd, 'Devolução da requisição #' || r.numero, r.id);
+  end if;
+  x := x || jsonb_build_object('devolvida', dev + p_qtd,
+         'sucata', coalesce((x->>'sucata')::numeric, 0) + case when p_sucata then p_qtd else 0 end);
+  update requisicoes set itens = jsonb_set(itens, array[(p_idx - 1)::text], x) where id = r.id;
+  insert into aprovacoes (escola_id, requisicao_id, etapa, decisao, comentario)
+  values (r.escola_id, r.id, 'devolucao', case when p_sucata then 'retornou como sucata' else 'devolvido ao estoque' end, (x->>'descricao') || ': ' || p_qtd);
+end $$;
+
+create or replace function public.fechar_requisicao(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  update requisicoes set status = 'fechada', fechada_em = now()
+   where id = p_id and escola_id = minha_escola() and tipo = 'material' and status in ('entregue','parcial')
+     and (tenho_perm('almoxarifado') or solicitante = auth.uid());
+  if not found then raise exception 'Não foi possível fechar esta requisição'; end if;
+end $$;
+
+-- ===== Controle de ferramentas (entrega e retorno juntos) =====
+create table if not exists public.controles_ferramentas (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid not null default public.minha_escola(),
+  numero serial,
+  membro_id uuid references public.membros on delete set null,
+  pessoa_nome text not null,
+  setor text,
+  itens jsonb not null default '[]',      -- [{item_id, nome, qtd}]
+  entrega_em timestamptz not null default now(),
+  entregue_por uuid default auth.uid(),
+  conserto boolean not null default false,
+  obs_entrega text,
+  retorno_em timestamptz,
+  recebido_por uuid,
+  estado_retorno text check (estado_retorno in ('bom','danificada')),
+  obs_retorno text,
+  status text not null default 'em_uso' check (status in ('em_uso','devolvido')),
+  created_at timestamptz not null default now()
+);
+create or replace function public.devolver_ferramentas(p_id uuid, p_estado text, p_obs text default null) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not (tenho_perm('ferramentas') or tenho_perm('almoxarifado')) then raise exception 'Só o responsável pelas ferramentas registra o retorno'; end if;
+  update controles_ferramentas set status = 'devolvido', retorno_em = now(), recebido_por = auth.uid(), estado_retorno = p_estado, obs_retorno = p_obs
+   where id = p_id and escola_id = minha_escola() and status = 'em_uso';
+  if not found then raise exception 'Controle não está em uso'; end if;
+end $$;
+
+-- ===== Departamentos com descrição do que fazem =====
+drop function if exists public.criar_setor(text, text);
+create or replace function public.criar_setor(p_setor text, p_nome text, p_atribuicoes text default null) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not sou_adm_escola() then raise exception 'Só o responsável da escola cria departamentos'; end if;
+  if p_setor !~ '^[a-z0-9_]{3,30}$' then raise exception 'Código do departamento inválido'; end if;
+  if exists (select 1 from salas where escola_id = minha_escola() and setor = p_setor) then raise exception 'Esse departamento já existe'; end if;
+  insert into salas (escola_id, nome, tipo, setor, criado_por, descricao, atribuicoes)
+  values (minha_escola(), p_nome, 'setor', p_setor, null, left(p_atribuicoes, 140), p_atribuicoes);
+end $$;
+do $$ begin if exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'setores_da_escola' and pg_get_function_result(p.oid) not like '%atribuicoes%') then drop function public.setores_da_escola(); end if; end $$;
+create or replace function public.setores_da_escola() returns table (setor text, nome text, atribuicoes text, sala_id uuid)
+language sql stable security definer set search_path = public as $$
+  select s.setor, s.nome, s.atribuicoes, s.id from salas s where s.escola_id = minha_escola() and s.tipo = 'setor' order by s.nome;
+$$;
+create or replace function public.editar_setor(p_setor text, p_nome text, p_atribuicoes text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not sou_adm_escola() then raise exception 'Sem permissão'; end if;
+  update salas set nome = p_nome, atribuicoes = p_atribuicoes, descricao = left(p_atribuicoes, 140)
+   where escola_id = minha_escola() and tipo = 'setor' and setor = p_setor;
+end $$;
+
+-- ===== Notificações internas =====
+create table if not exists public.notificacoes (
+  id uuid primary key default gen_random_uuid(),
+  escola_id uuid,
+  para uuid not null,
+  titulo text not null,
+  texto text,
+  link text,
+  tipo text not null default 'info',
+  lida boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists notificacoes_para_idx on public.notificacoes (para, lida, created_at desc);
+create or replace function public.notificar(p_escola uuid, p_para uuid, p_titulo text, p_texto text, p_link text default null, p_tipo text default 'info', p_so_responsavel boolean default false)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if p_para is not null then
+    insert into notificacoes (escola_id, para, titulo, texto, link, tipo) values (p_escola, p_para, p_titulo, p_texto, p_link, p_tipo);
+  else
+    insert into notificacoes (escola_id, para, titulo, texto, link, tipo)
+    select p_escola, m.id, p_titulo, p_texto, p_link, p_tipo from membros m
+     where m.escola_id = p_escola and m.ativo and (not p_so_responsavel or m.papel = 'adm_escola');
+  end if;
+end $$;
+revoke execute on function public.notificar(uuid, uuid, text, text, text, text, boolean) from public, anon, authenticated;
+
+-- ===== O.S. de suporte (Avaplix) e acesso técnico vinculado à O.S. =====
+create table if not exists public.os_suporte (
+  id uuid primary key default gen_random_uuid(),
+  numero serial,
+  escola_id uuid not null references public.escolas on delete cascade,
+  chamado_id uuid references public.chamados on delete set null,
+  tipo text not null default 'defeito' check (tipo in ('defeito','duvida','cadastro','treinamento','configuracao','outro')),
+  titulo text not null,
+  descricao text,
+  status text not null default 'aberta' check (status in ('aberta','em_atendimento','concluida','cancelada')),
+  aberta_por uuid default auth.uid(),
+  tecnico uuid,
+  solucao text,
+  inicio_atendimento timestamptz,
+  concluida_em timestamptz,
+  created_at timestamptz not null default now()
+);
+alter table public.acesso_tecnico add column if not exists os_id uuid references public.os_suporte on delete set null;
+
+-- chamado de problema/defeito abre O.S. de suporte automaticamente; dúvida e sugestão não
+alter table public.chamados drop constraint if exists chamados_tipo_check;
+create or replace function public.chamado_gera_os() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  if new.tipo in ('problema','defeito') then
+    insert into os_suporte (escola_id, chamado_id, tipo, titulo, descricao, aberta_por)
+    values (new.escola_id, new.id, 'defeito', new.assunto, new.texto, new.autor) returning numero into n;
+    insert into chamado_mensagens (chamado_id, escola_id, autor, da_equipe, texto)
+    values (new.id, new.escola_id, null, true, 'O.S. de suporte nº ' || n || ' aberta automaticamente. Um técnico da Avaplix vai atender.');
+  end if;
+  return new;
+end $$;
+drop trigger if exists chamados_os on public.chamados;
+create trigger chamados_os after insert on public.chamados for each row execute function public.chamado_gera_os();
+
+create or replace function public.abrir_os_suporte(p_escola uuid, p_tipo text, p_titulo text, p_descricao text, p_chamado uuid default null)
+returns int language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  if not (equipe_pode('suporte') or equipe_pode('acessar_escolas')) then raise exception 'Só a equipe Avaplix abre O.S. de suporte'; end if;
+  insert into os_suporte (escola_id, chamado_id, tipo, titulo, descricao) values (p_escola, p_chamado, p_tipo, p_titulo, p_descricao) returning numero into n;
+  if p_chamado is not null then
+    insert into chamado_mensagens (chamado_id, escola_id, autor, da_equipe, texto) values (p_chamado, p_escola, auth.uid(), true, 'O.S. de suporte nº ' || n || ' aberta.');
+  end if;
+  return n;
+end $$;
+
+drop function if exists public.entrar_como_tecnico(uuid, text);
+create or replace function public.entrar_como_tecnico(p_escola uuid, p_os int) returns void
+language plpgsql security definer set search_path = public as $$
+declare o os_suporte; nome text;
+begin
+  if not equipe_pode('acessar_escolas') then raise exception 'Você não tem permissão de acesso técnico'; end if;
+  select * into o from os_suporte where numero = p_os and escola_id = p_escola;
+  if o.id is null then raise exception 'O.S. de suporte nº % não existe para esta escola', p_os; end if;
+  if o.status not in ('aberta','em_atendimento') then raise exception 'A O.S. nº % está %', p_os, o.status; end if;
+  select p.nome into nome from platform_admins p where p.user_id = auth.uid();
+  insert into acesso_tecnico (user_id, escola_id, motivo, os_id) values (auth.uid(), p_escola, 'O.S. nº ' || p_os || ' — ' || o.titulo, o.id)
+  on conflict (user_id) do update set escola_id = excluded.escola_id, motivo = excluded.motivo, os_id = excluded.os_id, inicio = now();
+  update os_suporte set status = 'em_atendimento', tecnico = auth.uid(), inicio_atendimento = coalesce(inicio_atendimento, now()) where id = o.id;
+  insert into log_acoes (escola_id, tabela, operacao, registro_id, por) values (p_escola, 'acesso_tecnico', 'ENTROU', 'O.S. ' || p_os, auth.uid());
+  perform notificar(p_escola, null, 'Técnico Avaplix na sua escola',
+    nome || ' entrou no sistema da escola para atender a O.S. de suporte nº ' || p_os || ' (' || o.titulo || ').', '#/suporte', 'tecnico', true);
+end $$;
+
+create or replace function public.sair_modo_tecnico() returns void
+language plpgsql security definer set search_path = public as $$
+declare esc uuid; nome text;
+begin
+  delete from acesso_tecnico where user_id = auth.uid() returning escola_id into esc;
+  if esc is not null then
+    select p.nome into nome from platform_admins p where p.user_id = auth.uid();
+    insert into log_acoes (escola_id, tabela, operacao, registro_id, por) values (esc, 'acesso_tecnico', 'SAIU', null, auth.uid());
+    perform notificar(esc, null, 'Técnico Avaplix saiu', nome || ' encerrou o acesso técnico à escola.', null, 'tecnico', true);
+  end if;
+end $$;
+
+create or replace function public.tecnicos_presentes() returns json
+language sql stable security definer set search_path = public as $$
+  select coalesce(json_agg(json_build_object('nome', p.nome, 'os', o.numero, 'titulo', o.titulo, 'desde', t.inicio)), '[]'::json)
+  from acesso_tecnico t join platform_admins p on p.user_id = t.user_id left join os_suporte o on o.id = t.os_id
+  where t.escola_id = minha_escola() and t.user_id <> auth.uid();
+$$;
+
+create or replace function public.concluir_os_suporte(p_id uuid, p_solucao text) returns void
+language plpgsql security definer set search_path = public as $$
+declare o os_suporte;
+begin
+  if not (equipe_pode('suporte') or equipe_pode('acessar_escolas')) then raise exception 'Sem permissão'; end if;
+  if coalesce(trim(p_solucao),'') = '' then raise exception 'Descreva a solução'; end if;
+  update os_suporte set status = 'concluida', solucao = p_solucao, concluida_em = now(), tecnico = coalesce(tecnico, auth.uid())
+   where id = p_id and status in ('aberta','em_atendimento') returning * into o;
+  if o.id is null then raise exception 'O.S. não está aberta'; end if;
+  if o.chamado_id is not null then
+    insert into chamado_mensagens (chamado_id, escola_id, autor, da_equipe, texto)
+    values (o.chamado_id, o.escola_id, auth.uid(), true, 'O.S. de suporte nº ' || o.numero || ' concluída: ' || p_solucao);
+  end if;
+  perform notificar(o.escola_id, null, 'Suporte concluído', 'O.S. de suporte nº ' || o.numero || ' foi concluída.', '#/suporte', 'info', true);
+end $$;
+
+-- avisa quem abriu o chamado quando a Avaplix responde
+create or replace function public.avisar_resposta_chamado() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare c chamados;
+begin
+  if new.da_equipe and new.autor is not null then
+    select * into c from chamados where id = new.chamado_id;
+    if c.autor is not null then perform notificar(c.escola_id, c.autor, 'Resposta do suporte', c.assunto, '#/suporte/' || c.id, 'suporte'); end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists chamado_msg_aviso on public.chamado_mensagens;
+create trigger chamado_msg_aviso after insert on public.chamado_mensagens for each row execute function public.avisar_resposta_chamado();
+
+-- ===== Pop-ups da Avaplix (manutenção, aviso, cobrança, notificação, atualização…) =====
+create table if not exists public.popups (
+  id uuid primary key default gen_random_uuid(),
+  tipo text not null default 'aviso' check (tipo in ('manutencao','aviso','cobranca','notificacao','atualizacao','outro')),
+  titulo text not null,
+  mensagem text not null,
+  para_todas boolean not null default true,
+  escola_id uuid references public.escolas on delete cascade,
+  so_responsavel boolean not null default false,
+  inicio timestamptz not null default now(),
+  fim timestamptz,
+  bloqueante boolean not null default false,
+  link text,
+  ativo boolean not null default true,
+  criado_por uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.popup_lidos (
+  popup_id uuid references public.popups on delete cascade,
+  user_id uuid not null default auth.uid(),
+  em timestamptz not null default now(),
+  primary key (popup_id, user_id)
+);
+
+-- ===== Regras de acesso v5 =====
+do $$ declare t text; begin
+  foreach t in array array['responsaveis_area','catalogo','controles_ferramentas','notificacoes','os_suporte','popups','popup_lidos'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute (select coalesce(string_agg(format('drop policy if exists %I on public.%I;', policyname, t), ' '), 'select 1')
+               from pg_policies where schemaname = 'public' and tablename = t);
+  end loop;
+end $$;
+
+create policy ler on public.responsaveis_area for select using (escola_id = minha_escola());
+create policy gerir on public.responsaveis_area for all using (escola_id = minha_escola() and sou_adm_escola()) with check (escola_id = minha_escola() and sou_adm_escola());
+
+create policy ler on public.catalogo for select using (escola_id = minha_escola());
+create policy gerir on public.catalogo for all using (escola_id = minha_escola() and (tenho_perm('manutencao') or tenho_perm('almoxarifado')))
+  with check (escola_id = minha_escola() and (tenho_perm('manutencao') or tenho_perm('almoxarifado')));
+
+create policy ler on public.controles_ferramentas for select using (escola_id = minha_escola());
+create policy entregar on public.controles_ferramentas for insert with check (escola_id = minha_escola() and (tenho_perm('ferramentas') or tenho_perm('almoxarifado')) and status = 'em_uso');
+create policy editar on public.controles_ferramentas for update using (escola_id = minha_escola() and status = 'em_uso' and (tenho_perm('ferramentas') or tenho_perm('almoxarifado')))
+  with check (escola_id = minha_escola());
+create policy apagar on public.controles_ferramentas for delete using (escola_id = minha_escola() and status = 'em_uso' and (tenho_perm('ferramentas') or tenho_perm('almoxarifado')));
+
+create policy ler on public.notificacoes for select using (para = auth.uid());
+create policy marcar on public.notificacoes for update using (para = auth.uid()) with check (para = auth.uid());
+create policy apagar on public.notificacoes for delete using (para = auth.uid());
+
+create policy ler on public.os_suporte for select using (escola_id = minha_escola() or sou_superadm());
+create policy editar on public.os_suporte for update using (equipe_pode('suporte') or equipe_pode('acessar_escolas'))
+  with check (equipe_pode('suporte') or equipe_pode('acessar_escolas'));
+
+create policy ler on public.popups for select using (sou_superadm() or (ativo and inicio <= now() and (fim is null or fim > now())
+  and (para_todas or escola_id = minha_escola()) and (not so_responsavel or sou_adm_escola())));
+create policy gerir on public.popups for all using (equipe_pode('suporte') or equipe_pode('escolas')) with check (equipe_pode('suporte') or equipe_pode('escolas'));
+create policy ler on public.popup_lidos for select using (user_id = auth.uid());
+create policy marcar on public.popup_lidos for insert with check (user_id = auth.uid());
+
+-- quem cuida do almoxarifado também cuida das ferramentas
+update public.cargos set permissoes = permissoes || '{ferramentas}'::text[]
+ where 'almoxarifado' = any(permissoes) and not ('ferramentas' = any(permissoes));
 
 -- ---------------------------------------------------------------------
 -- 15. PERMISSÕES DE EXECUÇÃO

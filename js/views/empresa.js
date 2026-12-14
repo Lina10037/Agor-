@@ -86,12 +86,25 @@ async function escola(el, id) {
   const recarregar = () => escola(el, id);
 
   const acessar = async () => {
+    const abertas = await q(sb.from('os_suporte').select('numero,titulo,tipo,status').eq('escola_id', id).in('status', ['aberta', 'em_atendimento']).order('numero', { ascending: false }));
     const v = await formModal(`Acessar ${e.nome} como técnico`, [
-      { name: 'motivo', label: 'Motivo do acesso (fica registrado para a escola)', required: true, placeholder: 'ex.: Cadastrar membros a pedido da direção' },
-    ], {}, { okLabel: 'Entrar na escola' });
+      { name: 'os', label: 'O.S. de suporte em aberto desta escola', type: 'select', placeholder: abertas.length ? 'Escolha a O.S.' : 'Nenhuma O.S. aberta — digite o número ou abra uma nova',
+        options: abertas.map(o => ({ value: o.numero, label: `Nº ${o.numero} — ${o.titulo} (${o.status === 'aberta' ? 'aberta' : 'em atendimento'})` })) },
+      { name: 'numero', label: 'Ou digite o número da O.S.', type: 'number' },
+      { name: 'nova', label: 'Abrir uma O.S. nova agora (dúvida, cadastro, ajuda…)', type: 'checkbox', value: !abertas.length },
+    ], {}, { okLabel: 'Continuar' });
     if (!v) return;
-    try { await rpc('entrar_como_tecnico', { p_escola: id, p_motivo: v.motivo }); location.hash = '#/inicio'; await recarregarSessao(); toast('Você está dentro da escola como técnico', 'ok'); }
-    catch (er) { erro(er); }
+    let num = Number(v.os || v.numero || 0);
+    if (v.nova || !num) {
+      const { novaOSSuporte } = await import('./ossuporte.js');
+      num = await novaOSSuporte(id);
+      if (!num) return;
+    }
+    try {
+      await rpc('entrar_como_tecnico', { p_escola: id, p_os: num });
+      location.hash = '#/inicio'; await recarregarSessao();
+      toast(`Você está na escola pela O.S. nº ${num}. O responsável foi avisado.`, 'ok');
+    } catch (er) { erro(er); }
   };
   const limites = async () => {
     const v = await formModal('Plano, limites e cobrança', [
