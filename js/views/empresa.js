@@ -26,7 +26,7 @@ async function escolas(el) {
   const nova = async () => {
     const v = await formModal('Nova escola', [
       { name: 'nome', label: 'Nome da escola', required: true },
-      { name: 'codigo', label: 'Código (usado no login)', required: true, placeholder: 'ex.: ee-joao-silva', help: 'Minúsculas, números e traço. Não pode mudar depois.' },
+      { name: 'codigo', label: 'Código (usado no login)', required: true, placeholder: 'ex.: ee-joao-silva', help: 'Só letras sem acento, números e traço, sem espaço (ex.: ee-joao-silva). Não pode mudar depois.' },
       { name: 'cidade', label: 'Cidade' }, { name: 'telefone', label: 'Telefone da escola' },
       { name: 'plano', label: 'Plano', type: 'select', required: true, options: planosL.map(x => ({ value: x.id, label: `${x.nome} — ${x.cota_mb} MB, ${x.max_membros} membros, ${money(x.valor_mensal)}/mês` })) },
       { name: 'resp_nome', label: 'Nome do responsável da escola', required: true },
@@ -34,7 +34,11 @@ async function escolas(el) {
       { name: 'resp_senha', label: 'Senha de acesso do responsável', type: 'text', placeholder: 'deixe vazio para gerar uma provisória', help: 'Se você definir a senha, o responsável entra com ela e pode trocar quando quiser em Meu perfil.' },
     ], { plano: planosL[0]?.id }, { okLabel: 'Criar escola' });
     if (!v) return;
-    const codigo = v.codigo.toLowerCase().trim();
+    const codigo = v.codigo.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\s_.]+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '');
+    if (codigo.length < 3 || codigo.length > 40) return toast('O código precisa ter de 3 a 40 letras, números ou traços (ex.: ee-joao-silva).', 'bad');
+    if (['empresa', 'avaplix', 'admin'].includes(codigo)) return toast('Esse código é reservado. Escolha outro.', 'bad');
+    if (codigo !== v.codigo.trim() && !await confirmar(`O código vai ficar assim: ${codigo}. Usar esse código?`, 'Usar')) return;
     try {
       const esc = await q(sb.from('escolas').insert({ nome: v.nome, codigo, cidade: v.cidade, telefone: v.telefone }).select().single());
       if (v.plano) await rpc('aplicar_plano', { p_escola: esc.id, p_plano: v.plano });

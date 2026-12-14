@@ -26,7 +26,10 @@ const MSG = {
   'User already registered': 'Este nome de usuário já existe nesta escola.',
   'Password should be at least 6 characters': 'A senha precisa ter pelo menos 6 caracteres.',
   'new row violates row-level security policy': 'Você não tem permissão para fazer isso.',
-  'duplicate key value': 'Já existe um registro com esses dados.',
+  'duplicate key value': 'Já existe um registro com esses dados (se for escola, esse código já está em uso).',
+  'escolas_codigo_check': 'Código da escola inválido: use só letras sem acento, números e traço, sem espaço (ex.: ee-joao-silva).',
+  'escolas_codigo_reservado': 'Esse código de escola é reservado. Escolha outro.',
+  'violates check constraint': 'Algum campo está com um valor que o sistema não aceita. Confira e tente de novo.',
 };
 export function traduzir(err) {
   const m = err?.message || String(err);
